@@ -1,0 +1,25 @@
+# Build output
+target/
+
+# Git
+.git/
+.gitignore
+
+# IDE & OS files
+.idea/
+*.iml
+*.iws
+*.ipr
+.vscode/
+*.code-workspace
+.project
+.classpath
+.settings/
+.DS_Store
+Thumbs.db
+
+# Environment & logs
+.env
+.env.*
+logs/
+*.log

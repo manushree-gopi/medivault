@@ -1,0 +1,13 @@
+{$DOMAIN} {
+	handle /api/* {
+		reverse_proxy backend:8080
+	}
+
+	handle /actuator/health {
+		reverse_proxy backend:8080
+	}
+
+	handle {
+		respond 404
+	}
+}
