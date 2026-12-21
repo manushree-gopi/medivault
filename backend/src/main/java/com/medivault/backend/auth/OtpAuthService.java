@@ -37,6 +37,7 @@ public class OtpAuthService {
 	private final OtpRequestRepository otpRequestRepository;
 	private final AccountRepository accountRepository;
 	private final OtpSender otpSender;
+	private final AuthTokenService authTokenService;
 	private final Environment environment;
 	private final boolean demoMode;
 	private final SecureRandom secureRandom = new SecureRandom();
@@ -45,12 +46,14 @@ public class OtpAuthService {
 		OtpRequestRepository otpRequestRepository,
 		AccountRepository accountRepository,
 		OtpSender otpSender,
+		AuthTokenService authTokenService,
 		Environment environment,
 		@Value("${app.demo-mode:false}") boolean demoMode
 	) {
 		this.otpRequestRepository = otpRequestRepository;
 		this.accountRepository = accountRepository;
 		this.otpSender = otpSender;
+		this.authTokenService = authTokenService;
 		this.environment = environment;
 		this.demoMode = demoMode;
 	}
@@ -129,9 +132,16 @@ public class OtpAuthService {
 			return created;
 		});
 		account.setLastLoginAt(now);
-		accountRepository.save(account);
+		Account savedAccount = accountRepository.saveAndFlush(account);
 
-		return new OtpVerifyResponse(true, newAccount);
+		AuthTokenResponse tokens = authTokenService.issueTokens(savedAccount);
+		return new OtpVerifyResponse(
+			true,
+			newAccount,
+			tokens.accessToken(),
+			tokens.refreshToken(),
+			tokens.expiresInSeconds()
+		);
 	}
 
 	private String hashOtp(String otp) {

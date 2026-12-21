@@ -82,6 +82,7 @@ class OtpAuthControllerIntegrationTest {
 		registry.add("spring.datasource.username", postgres::getUsername);
 		registry.add("spring.datasource.password", postgres::getPassword);
 		registry.add("OTP_HMAC_SECRET", () -> "test-otp-hmac-secret-do-not-use-in-prod");
+		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
 		registry.add("DEMO_MODE", () -> "true");
 	}
 
@@ -259,12 +260,12 @@ class OtpAuthControllerIntegrationTest {
 	}
 
 	@Test
-	void otherEndpointsRemainDenied() throws Exception {
+	void otherEndpointsRequireAuthentication() throws Exception {
 		mockMvc.perform(get("/api/private/anything"))
-			.andExpect(status().isForbidden());
+			.andExpect(status().isUnauthorized());
 
 		mockMvc.perform(post("/private/anything"))
-			.andExpect(status().isForbidden());
+			.andExpect(status().isUnauthorized());
 	}
 
 	private String requestOtpAndExtractDemoOtp(String mobile) throws Exception {
