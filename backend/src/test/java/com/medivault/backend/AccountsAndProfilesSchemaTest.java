@@ -88,6 +88,7 @@ class AccountsAndProfilesSchemaTest {
 		registry.add("spring.datasource.url", postgres::getJdbcUrl);
 		registry.add("spring.datasource.username", postgres::getUsername);
 		registry.add("spring.datasource.password", postgres::getPassword);
+		registry.add("AADHAAR_HMAC_SECRET", () -> "test-aadhaar-hmac-secret-do-not-use-in-prod");
 		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
 	}
 
@@ -107,6 +108,12 @@ class AccountsAndProfilesSchemaTest {
 			Integer.class
 		);
 		assertThat(v2Applied).isEqualTo(1);
+
+		Integer v3Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '3' AND success = true",
+			Integer.class
+		);
+		assertThat(v3Applied).isEqualTo(1);
 
 		List<String> tables = jdbcTemplate.queryForList(
 			"""
@@ -192,6 +199,13 @@ class AccountsAndProfilesSchemaTest {
 			"""
 				INSERT INTO profiles (mv_id, full_name, dob, gender, contact_mobile, aadhaar_last4)
 				VALUES ('MV-0004', 'Test User', DATE '1990-01-01', 'FEMALE', '9876543210', '12ab')
+				"""
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO profiles (mv_id, full_name, dob, gender, contact_mobile, claim_attempts)
+				VALUES ('MV-0005', 'Test User', DATE '1990-01-01', 'FEMALE', '9876543210', -1)
 				"""
 		)).isInstanceOf(DataIntegrityViolationException.class);
 	}

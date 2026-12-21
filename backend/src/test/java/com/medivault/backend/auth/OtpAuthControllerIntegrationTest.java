@@ -82,6 +82,7 @@ class OtpAuthControllerIntegrationTest {
 		registry.add("spring.datasource.username", postgres::getUsername);
 		registry.add("spring.datasource.password", postgres::getPassword);
 		registry.add("OTP_HMAC_SECRET", () -> "test-otp-hmac-secret-do-not-use-in-prod");
+		registry.add("AADHAAR_HMAC_SECRET", () -> "test-aadhaar-hmac-secret-do-not-use-in-prod");
 		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
 		registry.add("DEMO_MODE", () -> "true");
 	}

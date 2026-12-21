@@ -52,6 +52,7 @@ class BackendApplicationTests {
 		registry.add("spring.datasource.url", postgres::getJdbcUrl);
 		registry.add("spring.datasource.username", postgres::getUsername);
 		registry.add("spring.datasource.password", postgres::getPassword);
+		registry.add("AADHAAR_HMAC_SECRET", () -> "test-aadhaar-hmac-secret-do-not-use-in-prod");
 		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
 	}
 

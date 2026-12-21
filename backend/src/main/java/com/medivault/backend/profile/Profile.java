@@ -57,6 +57,9 @@ public class Profile {
 	@Column(name = "created_by_hospital_id")
 	private UUID createdByHospitalId;
 
+	@Column(name = "claim_attempts", nullable = false)
+	private int claimAttempts = 0;
+
 	@Column(name = "created_at", nullable = false, updatable = false)
 	private Instant createdAt;
 
@@ -159,6 +162,14 @@ public class Profile {
 
 	public void setCreatedByHospitalId(UUID createdByHospitalId) {
 		this.createdByHospitalId = createdByHospitalId;
+	}
+
+	public int getClaimAttempts() {
+		return claimAttempts;
+	}
+
+	public void setClaimAttempts(int claimAttempts) {
+		this.claimAttempts = claimAttempts;
 	}
 
 	public Instant getCreatedAt() {

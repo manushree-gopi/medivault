@@ -1,5 +1,6 @@
 # MediVault Project Rules
 
+- Read docs/DECISIONS.md before starting any task.
 - One small task per prompt. Show a plan first. Do not edit unrelated files.
 - Java 21, Spring Boot 3, Maven, package-by-feature.
 - DTOs for API, never expose entities. Bean Validation on all inputs.
