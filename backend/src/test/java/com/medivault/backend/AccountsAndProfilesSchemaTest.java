@@ -1,0 +1,349 @@
+package com.medivault.backend;
+
+import com.medivault.backend.access.AccessRole;
+import com.medivault.backend.access.AccessStatus;
+import com.medivault.backend.access.ProfileAccess;
+import com.medivault.backend.access.ProfileAccessRepository;
+import com.medivault.backend.account.Account;
+import com.medivault.backend.account.AccountRepository;
+import com.medivault.backend.auth.OtpRequest;
+import com.medivault.backend.auth.OtpRequestRepository;
+import com.medivault.backend.auth.RefreshToken;
+import com.medivault.backend.auth.RefreshTokenRepository;
+import com.medivault.backend.profile.Gender;
+import com.medivault.backend.profile.Profile;
+import com.medivault.backend.profile.ProfileRepository;
+import com.medivault.backend.profile.ProfileStatus;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.util.List;
+import java.util.TimeZone;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/**
+ * Integration tests verifying the V2 Flyway schema, PostgreSQL constraints, and JPA entity mappings.
+ */
+@Testcontainers
+@SpringBootTest
+class AccountsAndProfilesSchemaTest {
+
+	private static final TimeZone ORIGINAL_TIME_ZONE = TimeZone.getDefault();
+
+	static {
+		// Windows JVM on IST reports legacy "Asia/Calcutta", which Postgres 17 rejects in pgjdbc startup.
+		if ("Asia/Calcutta".equals(ORIGINAL_TIME_ZONE.getID())) {
+			TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+		}
+	}
+
+	@Container
+	static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+		DockerImageName.parse("pgvector/pgvector:1.0.0-pg17")
+			.asCompatibleSubstituteFor("postgres")
+	);
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private AccountRepository accountRepository;
+
+	@Autowired
+	private ProfileRepository profileRepository;
+
+	@Autowired
+	private ProfileAccessRepository profileAccessRepository;
+
+	@Autowired
+	private OtpRequestRepository otpRequestRepository;
+
+	@Autowired
+	private RefreshTokenRepository refreshTokenRepository;
+
+	@AfterAll
+	static void restoreTimeZone() {
+		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
+	}
+
+	@DynamicPropertySource
+	static void configureDatasource(DynamicPropertyRegistry registry) {
+		registry.add("spring.datasource.url", postgres::getJdbcUrl);
+		registry.add("spring.datasource.username", postgres::getUsername);
+		registry.add("spring.datasource.password", postgres::getPassword);
+	}
+
+	@BeforeEach
+	void cleanTables() {
+		jdbcTemplate.execute("DELETE FROM refresh_tokens");
+		jdbcTemplate.execute("DELETE FROM otp_requests");
+		jdbcTemplate.execute("DELETE FROM profile_access");
+		jdbcTemplate.execute("DELETE FROM profiles");
+		jdbcTemplate.execute("DELETE FROM accounts");
+	}
+
+	@Test
+	void migrationAppliesWithAllTablesAndIndexes() {
+		Integer v2Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '2' AND success = true",
+			Integer.class
+		);
+		assertThat(v2Applied).isEqualTo(1);
+
+		List<String> tables = jdbcTemplate.queryForList(
+			"""
+				SELECT tablename
+				FROM pg_tables
+				WHERE schemaname = 'public'
+				  AND tablename IN ('accounts', 'profiles', 'profile_access', 'otp_requests', 'refresh_tokens')
+				""",
+			String.class
+		);
+		assertThat(tables).containsExactlyInAnyOrder(
+			"accounts",
+			"profiles",
+			"profile_access",
+			"otp_requests",
+			"refresh_tokens"
+		);
+
+		List<String> indexes = jdbcTemplate.queryForList(
+			"""
+				SELECT indexname
+				FROM pg_indexes
+				WHERE schemaname = 'public'
+				  AND indexname IN (
+					'idx_profiles_contact_mobile',
+					'uq_profile_access_active_account_profile',
+					'uq_profile_access_active_owner',
+					'idx_profile_access_profile_id',
+					'idx_profile_access_account_id',
+					'idx_otp_requests_mobile',
+					'idx_refresh_tokens_account_id'
+				  )
+				""",
+			String.class
+		);
+		assertThat(indexes).containsExactlyInAnyOrder(
+			"idx_profiles_contact_mobile",
+			"uq_profile_access_active_account_profile",
+			"uq_profile_access_active_owner",
+			"idx_profile_access_profile_id",
+			"idx_profile_access_account_id",
+			"idx_otp_requests_mobile",
+			"idx_refresh_tokens_account_id"
+		);
+	}
+
+	@Test
+	void rejectsInvalidRoleOrStatusAndInvalidFormats() {
+		Account account = createAndSaveAccount("9876543210");
+		Profile profile = createAndSaveProfile("MV-0001", "9876543210", "hash-1");
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status) VALUES (?, ?, 'ADMIN', 'ACTIVE')",
+			profile.getId(),
+			account.getId()
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status) VALUES (?, ?, 'VIEWER', 'PENDING')",
+			profile.getId(),
+			account.getId()
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO profiles (mv_id, full_name, dob, gender, contact_mobile, status)
+				VALUES ('MV-0002', 'Test User', DATE '1990-01-01', 'MALE', '9876543210', 'ARCHIVED')
+				"""
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO profiles (mv_id, full_name, dob, gender, contact_mobile, status)
+				VALUES ('MV-0003', 'Test User', DATE '1990-01-01', 'UNKNOWN', '9876543210', 'ACTIVE')
+				"""
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO accounts (mobile) VALUES ('12345')"
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO profiles (mv_id, full_name, dob, gender, contact_mobile, aadhaar_last4)
+				VALUES ('MV-0004', 'Test User', DATE '1990-01-01', 'FEMALE', '9876543210', '12ab')
+				"""
+		)).isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	@Test
+	void rejectsDuplicateMobile() {
+		createAndSaveAccount("9123456789");
+
+		Account duplicate = new Account();
+		duplicate.setMobile("9123456789");
+
+		assertThatThrownBy(() -> accountRepository.saveAndFlush(duplicate))
+			.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	@Test
+	void rejectsTwoActiveOwnersForOneProfile() {
+		Account ownerOne = createAndSaveAccount("9000000001");
+		Account ownerTwo = createAndSaveAccount("9000000002");
+		Profile profile = createAndSaveProfile("MV-0100", "9000000001", null);
+
+		ProfileAccess firstOwner = createAccess(profile, ownerOne, AccessRole.OWNER, AccessStatus.ACTIVE, ownerOne);
+		profileAccessRepository.saveAndFlush(firstOwner);
+
+		ProfileAccess secondOwner = createAccess(profile, ownerTwo, AccessRole.OWNER, AccessStatus.ACTIVE, ownerOne);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(secondOwner))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		// One account cannot hold multiple active access grants for the same profile.
+		ProfileAccess duplicateActiveForSameAccount = createAccess(profile, ownerOne, AccessRole.VIEWER, AccessStatus.ACTIVE, ownerOne);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(duplicateActiveForSameAccount))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		// A different account can hold a non-OWNER active role on the same profile.
+		ProfileAccess guardianAccess = createAccess(profile, ownerTwo, AccessRole.GUARDIAN, AccessStatus.ACTIVE, ownerOne);
+		profileAccessRepository.saveAndFlush(guardianAccess);
+
+		// Revoking the existing OWNER allows assigning a new active OWNER.
+		firstOwner.setStatus(AccessStatus.REVOKED);
+		firstOwner.setRevokedAt(Instant.now());
+		profileAccessRepository.saveAndFlush(firstOwner);
+
+		Account ownerThree = createAndSaveAccount("9000000003");
+		ProfileAccess transferredOwner = createAccess(profile, ownerThree, AccessRole.OWNER, AccessStatus.ACTIVE, ownerOne);
+		profileAccessRepository.saveAndFlush(transferredOwner);
+	}
+
+	@Test
+	void rejectsDuplicateAadhaarHashWhileAllowingMultipleNulls() {
+		createAndSaveProfile("MV-0201", "9888888881", "sha256-aadhaar-hash-1");
+
+		Profile duplicateHashProfile = new Profile();
+		duplicateHashProfile.setMvId("MV-0202");
+		duplicateHashProfile.setFullName("Duplicate Aadhaar");
+		duplicateHashProfile.setDob(LocalDate.of(1992, 5, 14));
+		duplicateHashProfile.setGender(Gender.FEMALE);
+		duplicateHashProfile.setContactMobile("9888888882");
+		duplicateHashProfile.setAadhaarLast4("4321");
+		duplicateHashProfile.setAadhaarHash("sha256-aadhaar-hash-1");
+
+		assertThatThrownBy(() -> profileRepository.saveAndFlush(duplicateHashProfile))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		Profile nullHashOne = createAndSaveProfile("MV-0203", "9888888883", null);
+		Profile nullHashTwo = createAndSaveProfile("MV-0204", "9888888884", null);
+		assertThat(nullHashOne.getId()).isNotNull();
+		assertThat(nullHashTwo.getId()).isNotNull();
+	}
+
+	@Test
+	void persistsAndQueriesAllEntitiesThroughRepositories() {
+		Account account = createAndSaveAccount("9777777777");
+		account.setLastLoginAt(Instant.now());
+		accountRepository.saveAndFlush(account);
+
+		Profile profile = new Profile();
+		profile.setMvId("MV-0301");
+		profile.setFullName("Asha Rao");
+		profile.setDob(LocalDate.of(1985, 8, 20));
+		profile.setGender(Gender.FEMALE);
+		profile.setRelation("SELF");
+		profile.setContactMobile("9777777777");
+		profile.setStatus(ProfileStatus.UNCLAIMED);
+		profile.setAadhaarLast4("9876");
+		profile.setAadhaarHash("sha256-unique-asha");
+		profile.setCreatedByHospitalId(UUID.randomUUID());
+		profile = profileRepository.saveAndFlush(profile);
+
+		ProfileAccess access = createAccess(profile, account, AccessRole.OWNER, AccessStatus.ACTIVE, account);
+		access = profileAccessRepository.saveAndFlush(access);
+		assertThat(access.isCanGenerateQr()).isFalse();
+
+		OtpRequest otpRequest = new OtpRequest();
+		otpRequest.setMobile("9777777777");
+		otpRequest.setOtpHash("sha256-otp-hash");
+		otpRequest.setExpiresAt(Instant.now().plus(5, ChronoUnit.MINUTES));
+		otpRequest = otpRequestRepository.saveAndFlush(otpRequest);
+		assertThat(otpRequest.getAttempts()).isZero();
+
+		RefreshToken refreshToken = new RefreshToken();
+		refreshToken.setAccount(account);
+		refreshToken.setTokenHash("sha256-refresh-hash");
+		refreshToken.setExpiresAt(Instant.now().plus(30, ChronoUnit.DAYS));
+		refreshToken = refreshTokenRepository.saveAndFlush(refreshToken);
+
+		assertThat(accountRepository.findByMobile("9777777777")).isPresent();
+		assertThat(profileRepository.findByMvId("MV-0301")).isPresent();
+		assertThat(profileRepository.findByContactMobile("9777777777")).hasSize(1);
+		assertThat(profileRepository.findByAadhaarHash("sha256-unique-asha")).isPresent();
+		assertThat(profileAccessRepository.findByAccount_IdAndStatus(account.getId(), AccessStatus.ACTIVE)).hasSize(1);
+		assertThat(profileAccessRepository.findByProfile_IdAndStatus(profile.getId(), AccessStatus.ACTIVE)).hasSize(1);
+		assertThat(profileAccessRepository.findByProfile_IdAndAccount_IdAndStatus(profile.getId(), account.getId(), AccessStatus.ACTIVE))
+			.isPresent();
+		assertThat(otpRequestRepository.findTopByMobileOrderByCreatedAtDesc("9777777777")).isPresent();
+		assertThat(refreshTokenRepository.findByTokenHash("sha256-refresh-hash")).isPresent();
+		assertThat(refreshTokenRepository.findByAccount_IdAndRevokedAtIsNull(account.getId())).hasSize(1);
+		assertThat(refreshToken.getId()).isNotNull();
+	}
+
+	private Account createAndSaveAccount(String mobile) {
+		Account account = new Account();
+		account.setMobile(mobile);
+		return accountRepository.saveAndFlush(account);
+	}
+
+	private Profile createAndSaveProfile(String mvId, String contactMobile, String aadhaarHash) {
+		Profile profile = new Profile();
+		profile.setMvId(mvId);
+		profile.setFullName("Patient " + mvId);
+		profile.setDob(LocalDate.of(1990, 1, 1));
+		profile.setGender(Gender.OTHER);
+		profile.setContactMobile(contactMobile);
+		profile.setAadhaarHash(aadhaarHash);
+		if (aadhaarHash != null) {
+			profile.setAadhaarLast4("1234");
+		}
+		return profileRepository.saveAndFlush(profile);
+	}
+
+	private ProfileAccess createAccess(
+		Profile profile,
+		Account account,
+		AccessRole role,
+		AccessStatus status,
+		Account grantedBy
+	) {
+		ProfileAccess access = new ProfileAccess();
+		access.setProfile(profile);
+		access.setAccount(account);
+		access.setRole(role);
+		access.setStatus(status);
+		access.setGrantedByAccount(grantedBy);
+		return access;
+	}
+
+}
