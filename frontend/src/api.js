@@ -1,0 +1,260 @@
+const REFRESH_TOKEN_KEY = 'medivault_refresh_token';
+
+let accessToken = null;
+let refreshPromise = null;
+const logoutListeners = new Set();
+
+export class ApiError extends Error {
+  constructor(message, status, data = null) {
+    super(message);
+    this.name = 'ApiError';
+    this.status = status;
+    this.data = data;
+  }
+}
+
+function readStorageRefreshToken() {
+  try {
+    return window.sessionStorage.getItem(REFRESH_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStorageRefreshToken(token) {
+  try {
+    if (token) {
+      window.sessionStorage.setItem(REFRESH_TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(REFRESH_TOKEN_KEY);
+    }
+  } catch {
+    // Ignore storage unavailability in restricted contexts.
+  }
+}
+
+export function getAccessToken() {
+  return accessToken;
+}
+
+export function getRefreshToken() {
+  return readStorageRefreshToken();
+}
+
+export function hasSession() {
+  return Boolean(accessToken || readStorageRefreshToken());
+}
+
+export function setTokens(nextAccessToken, nextRefreshToken) {
+  accessToken = nextAccessToken || null;
+  if (nextRefreshToken !== undefined) {
+    writeStorageRefreshToken(nextRefreshToken || null);
+  }
+}
+
+export function clearTokens() {
+  accessToken = null;
+  writeStorageRefreshToken(null);
+}
+
+export function subscribeToLogout(listener) {
+  logoutListeners.add(listener);
+  return () => {
+    logoutListeners.delete(listener);
+  };
+}
+
+function notifyLogout() {
+  for (const listener of logoutListeners) {
+    listener();
+  }
+}
+
+function forceLogout() {
+  clearTokens();
+  notifyLogout();
+}
+
+async function parseResponseBody(response) {
+  if (response.status === 204) {
+    return null;
+  }
+  if (typeof response.text === 'function') {
+    const text = await response.text();
+    if (!text) {
+      return null;
+    }
+    try {
+      return JSON.parse(text);
+    } catch {
+      return text;
+    }
+  }
+  if (typeof response.json === 'function') {
+    return response.json().catch(() => null);
+  }
+  return null;
+}
+
+function buildErrorMessage(data, status) {
+  if (data && typeof data === 'object') {
+    if (typeof data.error === 'string' && data.error.trim()) {
+      return data.error;
+    }
+    if (typeof data.message === 'string' && data.message.trim()) {
+      return data.message;
+    }
+  }
+  return `Request failed with status ${status}`;
+}
+
+async function refreshAccessToken() {
+  // Share one in-flight refresh so parallel 401s do not reuse rotated refresh tokens.
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    const refreshToken = readStorageRefreshToken();
+    if (!refreshToken) {
+      throw new ApiError('Session expired', 401);
+    }
+
+    const response = await fetch('/api/auth/refresh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    });
+
+    const data = await parseResponseBody(response);
+    if (!response.ok || !data?.accessToken || !data?.refreshToken) {
+      throw new ApiError(buildErrorMessage(data, response.status || 401), response.status || 401, data);
+    }
+
+    setTokens(data.accessToken, data.refreshToken);
+    return data.accessToken;
+  })();
+
+  try {
+    return await refreshPromise;
+  } finally {
+    refreshPromise = null;
+  }
+}
+
+async function executeFetch(url, options, token) {
+  const headers = new Headers(options.headers || {});
+  let body = options.body;
+
+  if (body !== undefined && body !== null && !(body instanceof FormData)) {
+    if (!headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    if (typeof body !== 'string') {
+      body = JSON.stringify(body);
+    }
+  }
+
+  if (!options.skipAuth && token) {
+    headers.set('Authorization', `Bearer ${token}`);
+  }
+
+  return fetch(url, {
+    method: options.method || 'GET',
+    headers,
+    body,
+    signal: options.signal,
+  });
+}
+
+export async function apiFetch(url, options = {}) {
+  const isAuthEndpoint = Boolean(options.skipAuth || url.startsWith('/api/auth/'));
+  const requestOptions = { ...options, skipAuth: isAuthEndpoint };
+
+  let response = await executeFetch(url, requestOptions, accessToken);
+
+  if (response.status === 401 && !isAuthEndpoint) {
+    let nextToken;
+    try {
+      nextToken = await refreshAccessToken();
+    } catch (error) {
+      forceLogout();
+      if (error instanceof ApiError) {
+        throw error;
+      }
+      throw new ApiError('Session expired', 401);
+    }
+
+    response = await executeFetch(url, requestOptions, nextToken);
+    if (response.status === 401) {
+      forceLogout();
+      const data = await parseResponseBody(response);
+      throw new ApiError(buildErrorMessage(data, 401), 401, data);
+    }
+  }
+
+  const data = await parseResponseBody(response);
+  if (!response.ok) {
+    throw new ApiError(buildErrorMessage(data, response.status), response.status, data);
+  }
+
+  return data;
+}
+
+export function requestOtp(mobile) {
+  return apiFetch('/api/auth/otp/request', {
+    method: 'POST',
+    body: { mobile },
+    skipAuth: true,
+  });
+}
+
+export function verifyOtp(mobile, otp) {
+  return apiFetch('/api/auth/otp/verify', {
+    method: 'POST',
+    body: { mobile, otp },
+    skipAuth: true,
+  });
+}
+
+export async function logout() {
+  const refreshToken = readStorageRefreshToken();
+  clearTokens();
+  notifyLogout();
+
+  if (!refreshToken) {
+    return;
+  }
+
+  try {
+    await fetch('/api/auth/logout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ refreshToken }),
+    });
+  } catch {
+    // Local tokens are already cleared; ignore logout network errors.
+  }
+}
+
+export function fetchProfiles() {
+  return apiFetch('/api/profiles');
+}
+
+export function fetchClaimableProfiles() {
+  return apiFetch('/api/profiles/claimable');
+}
+
+export function createProfile(payload) {
+  return apiFetch('/api/profiles', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function claimProfile(profileId, dob) {
+  return apiFetch(`/api/profiles/${encodeURIComponent(profileId)}/claim`, {
+    method: 'POST',
+    body: { dob },
+  });
+}
