@@ -23,3 +23,24 @@ Use one feature branch per step and do not merge database changes into `main` un
 
 ## 8. Local setup
 On Windows PowerShell, use `.\mvnw.cmd`, run the app with `-Duser.timezone=Asia/Kolkata`, and configure all secrets strictly as environment variables.
+
+## 9. Claim rules
+A patient claims a hospital-created profile in the app using its MV-ID plus the details the hospital recorded: mobile (matching the login mobile), date of birth, and demo Aadhaar, skipping any detail not recorded. Wrong attempts are capped at 5, and every failure returns the same 404.
+
+## 10. Hospital flow
+Hospitals create `UNCLAIMED` profiles first (Module A), patients claim them (Module B), and hospitals then add visits and treatments (Module C). Hospital staff log in with mobile + OTP like everyone else and link to a hospital through a `hospital_staff` table.
+
+## 11. Family access
+The owner can share a profile with any mobile number (parents, guardian, or anyone) using three separate permissions: View, Download (default off), and Emergency QR. Only `OWNER` and `GUARDIAN` can grant access, revoking takes effect on the very next request, and every view, grant, and revoke is written to an audit log.
+
+## 12. Emergency QR
+Anyone with Emergency QR permission can create a QR for a doctor even when the owner cannot (such as after an accident), showing only an Emergency Summary. Each link expires in 20 minutes without extension, a profile allows at most 3 active links, owner and family are notified on every scan, and doctor and hospital names are self-declared rather than verified.
+
+## 13. Mobile number change
+Because medical data belongs to the profile, a new mobile gets a new account as `OWNER` and the old account loses access; normal changes require OTP on both numbers. If the old number is lost, it requires MV-ID, demo Aadhaar, date of birth, a new-number OTP, `OWNER` or `GUARDIAN` approval or an in-person hospital front-desk check, and a 24-hour cooling period; hospital staff can only request a change, never overwrite it.
+
+## 14. Free-tools-only stack
+The stack uses only free, no-credit-card services: Render free web service for the backend, Neon free Postgres (`pgvector`), GitHub Actions CI, and Gemini free tier for AI. Production uses database-backed rate limits (no Redis), a Postgres job table instead of SQS, a `StorageService` interface for files, and demo Aadhaar numbers starting with `0` so they cannot match real ones.
+
+## 15. Honest limitations
+The README must list key prototype limitations: simulated SMS (demo OTP), demo Aadhaar with no UIDAI verification, self-declared emergency accessor details, downloaded copies that cannot be recalled, and delays when the free Render instance sleeps.
