@@ -10,6 +10,9 @@ import com.medivault.backend.auth.OtpRequest;
 import com.medivault.backend.auth.OtpRequestRepository;
 import com.medivault.backend.auth.RefreshToken;
 import com.medivault.backend.auth.RefreshTokenRepository;
+import com.medivault.backend.hospital.Hospital;
+import com.medivault.backend.hospital.HospitalRepository;
+import com.medivault.backend.hospital.HospitalStatus;
 import com.medivault.backend.profile.Gender;
 import com.medivault.backend.profile.Profile;
 import com.medivault.backend.profile.ProfileRepository;
@@ -78,6 +81,9 @@ class AccountsAndProfilesSchemaTest {
 	@Autowired
 	private RefreshTokenRepository refreshTokenRepository;
 
+	@Autowired
+	private HospitalRepository hospitalRepository;
+
 	@AfterAll
 	static void restoreTimeZone() {
 		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
@@ -98,6 +104,8 @@ class AccountsAndProfilesSchemaTest {
 		jdbcTemplate.execute("DELETE FROM otp_requests");
 		jdbcTemplate.execute("DELETE FROM profile_access");
 		jdbcTemplate.execute("DELETE FROM profiles");
+		jdbcTemplate.execute("DELETE FROM hospital_staff");
+		jdbcTemplate.execute("DELETE FROM hospitals");
 		jdbcTemplate.execute("DELETE FROM accounts");
 	}
 
@@ -281,6 +289,14 @@ class AccountsAndProfilesSchemaTest {
 		account.setLastLoginAt(Instant.now());
 		accountRepository.saveAndFlush(account);
 
+		Hospital hospital = new Hospital();
+		hospital.setName("City Care Hospital");
+		hospital.setRegistrationNumber("REG-12345");
+		hospital.setCity("Bengaluru");
+		hospital.setStatus(HospitalStatus.ACTIVE);
+		hospital.setCreatedByAccount(account);
+		hospital = hospitalRepository.saveAndFlush(hospital);
+
 		Profile profile = new Profile();
 		profile.setMvId("MV-0301");
 		profile.setFullName("Asha Rao");
@@ -291,7 +307,7 @@ class AccountsAndProfilesSchemaTest {
 		profile.setStatus(ProfileStatus.UNCLAIMED);
 		profile.setAadhaarLast4("9876");
 		profile.setAadhaarHash("sha256-unique-asha");
-		profile.setCreatedByHospitalId(UUID.randomUUID());
+		profile.setCreatedByHospitalId(hospital.getId());
 		profile = profileRepository.saveAndFlush(profile);
 
 		ProfileAccess access = createAccess(profile, account, AccessRole.OWNER, AccessStatus.ACTIVE, account);
