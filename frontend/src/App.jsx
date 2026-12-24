@@ -5,6 +5,9 @@ import { LoginPage } from './pages/LoginPage.jsx';
 import { ProfilesPage } from './pages/ProfilesPage.jsx';
 import { NewProfilePage } from './pages/NewProfilePage.jsx';
 import { ClaimPage } from './pages/ClaimPage.jsx';
+import { HospitalsPage } from './pages/HospitalsPage.jsx';
+import { HospitalDetailPage } from './pages/HospitalDetailPage.jsx';
+import { AdminHospitalsPage } from './pages/AdminHospitalsPage.jsx';
 
 export default function App() {
   return (
@@ -32,6 +35,30 @@ export default function App() {
           element={
             <ProtectedRoute>
               <ClaimPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hospitals"
+          element={
+            <ProtectedRoute>
+              <HospitalsPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hospitals/:id"
+          element={
+            <ProtectedRoute>
+              <HospitalDetailPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/hospitals"
+          element={
+            <ProtectedRoute>
+              <AdminHospitalsPage />
             </ProtectedRoute>
           }
         />

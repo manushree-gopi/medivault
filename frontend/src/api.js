@@ -263,3 +263,68 @@ export function claimProfile({ mvId, dob, aadhaar }) {
     body,
   });
 }
+
+export function fetchMyHospitals() {
+  return apiFetch('/api/hospitals/mine');
+}
+
+export function registerHospital(payload) {
+  return apiFetch('/api/hospitals', {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function fetchHospitalPatients(hospitalId, page = 0, size = 10) {
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+  });
+  return apiFetch(`/api/hospitals/${hospitalId}/patients?${params.toString()}`);
+}
+
+export function createHospitalPatient(hospitalId, { fullName, dob, gender, contactMobile, aadhaar }) {
+  const body = { fullName, dob, gender, contactMobile };
+  const trimmedAadhaar = typeof aadhaar === 'string' ? aadhaar.trim() : '';
+  if (trimmedAadhaar) {
+    body.aadhaar = trimmedAadhaar;
+  }
+  return apiFetch(`/api/hospitals/${hospitalId}/patients`, {
+    method: 'POST',
+    body,
+  });
+}
+
+export function fetchHospitalStaff(hospitalId) {
+  return apiFetch(`/api/hospitals/${hospitalId}/staff`);
+}
+
+export function addHospitalStaff(hospitalId, payload) {
+  return apiFetch(`/api/hospitals/${hospitalId}/staff`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function removeHospitalStaff(hospitalId, staffId) {
+  return apiFetch(`/api/hospitals/${hospitalId}/staff/${staffId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchAdminHospitals(status = 'PENDING') {
+  const query = status ? `?status=${encodeURIComponent(status)}` : '';
+  return apiFetch(`/api/admin/hospitals${query}`);
+}
+
+export function approveHospital(hospitalId) {
+  return apiFetch(`/api/admin/hospitals/${hospitalId}/approve`, {
+    method: 'POST',
+  });
+}
+
+export function rejectHospital(hospitalId) {
+  return apiFetch(`/api/admin/hospitals/${hospitalId}/reject`, {
+    method: 'POST',
+  });
+}

@@ -1,4 +1,4 @@
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useProfiles } from '../context/ProfileContext.jsx';
 import { formatSwitcherLabel } from '../profileUtils.js';
@@ -7,6 +7,10 @@ export function Layout({ children }) {
   const { isAuthenticated, logout } = useAuth();
   const { profiles, selectedProfileId, setSelectedProfileId } = useProfiles();
   const navigate = useNavigate();
+  const location = useLocation();
+
+  const isPatientRoute =
+    location.pathname.startsWith('/profiles') || location.pathname.startsWith('/claim');
 
   async function handleLogout() {
     await logout();
@@ -17,12 +21,41 @@ export function Layout({ children }) {
     <div className="flex min-h-screen flex-col bg-slate-50 text-slate-900">
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:flex-nowrap">
-          <Link
-            to={isAuthenticated ? '/profiles' : '/login'}
-            className="order-1 text-lg font-semibold tracking-tight text-teal-700"
-          >
-            MediVault
-          </Link>
+          <div className="order-1 flex items-center gap-4">
+            <Link
+              to={isAuthenticated ? '/profiles' : '/login'}
+              className="text-lg font-semibold tracking-tight text-teal-700"
+            >
+              MediVault
+            </Link>
+
+            {isAuthenticated && (
+              <nav aria-label="Main navigation" className="flex items-center gap-1">
+                <Link
+                  to="/profiles"
+                  className={`rounded-lg px-2.5 py-1.5 text-sm font-medium transition ${
+                    isPatientRoute
+                      ? 'bg-teal-50 text-teal-800'
+                      : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                  }`}
+                >
+                  Patient
+                </Link>
+                <NavLink
+                  to="/hospitals"
+                  className={({ isActive }) =>
+                    `rounded-lg px-2.5 py-1.5 text-sm font-medium transition ${
+                      isActive
+                        ? 'bg-teal-50 text-teal-800'
+                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                    }`
+                  }
+                >
+                  Hospital
+                </NavLink>
+              </nav>
+            )}
+          </div>
 
           {isAuthenticated && (
             <>
