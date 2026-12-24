@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   apiFetch,
+  claimProfile,
   clearTokens,
   getAccessToken,
   getRefreshToken,
@@ -105,5 +106,46 @@ describe('apiFetch', () => {
     expect(onLogout).toHaveBeenCalledTimes(1);
 
     unsubscribe();
+  });
+});
+
+describe('claimProfile', () => {
+  beforeEach(() => {
+    setTokens('access-1', 'refresh-1');
+  });
+
+  afterEach(() => {
+    clearTokens();
+    window.sessionStorage.clear();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('posts to /api/profiles/claim without aadhaar when omitted', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(200, { id: 'prof-1' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await claimProfile({ mvId: 'MV-AB12CD34', dob: '1990-01-01', aadhaar: '   ' });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/profiles/claim');
+    expect(fetchMock.mock.calls[0][1].method).toBe('POST');
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      mvId: 'MV-AB12CD34',
+      dob: '1990-01-01',
+    });
+  });
+
+  it('includes aadhaar in POST /api/profiles/claim when provided', async () => {
+    const fetchMock = vi.fn().mockResolvedValueOnce(jsonResponse(200, { id: 'prof-1' }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await claimProfile({ mvId: 'MV-AB12CD34', dob: '1990-01-01', aadhaar: '012345678901' });
+
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({
+      mvId: 'MV-AB12CD34',
+      dob: '1990-01-01',
+      aadhaar: '012345678901',
+    });
   });
 });

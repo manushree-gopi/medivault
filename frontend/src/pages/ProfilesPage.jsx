@@ -1,10 +1,17 @@
-import { Link } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { fetchClaimableProfiles } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
 
+const STATUS_BADGE_STYLES = {
+  UNCLAIMED: 'bg-amber-100 text-amber-800',
+  ACTIVE: 'bg-emerald-50 text-emerald-800',
+};
+
 export function ProfilesPage() {
+  const location = useLocation();
   const { profiles, isLoading, isError, selectedProfileId, setSelectedProfileId } = useProfiles();
+  const claimSuccess = location.state?.claimSuccess;
 
   const claimableQuery = useQuery({
     queryKey: ['claimableProfiles'],
@@ -28,6 +35,15 @@ export function ProfilesPage() {
           Add profile
         </Link>
       </div>
+
+      {claimSuccess && (
+        <div
+          role="status"
+          className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm font-medium text-emerald-900"
+        >
+          {claimSuccess}
+        </div>
+      )}
 
       {claimableProfiles.length > 0 && (
         <div
@@ -65,6 +81,7 @@ export function ProfilesPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {profiles.map((profile) => {
             const isSelected = profile.id === selectedProfileId;
+            const statusStyle = STATUS_BADGE_STYLES[profile.status];
             return (
               <div
                 key={profile.id}
@@ -77,16 +94,21 @@ export function ProfilesPage() {
                     <h2 className="text-base font-semibold text-slate-900">{profile.fullName}</h2>
                     {profile.relation && <p className="text-xs text-slate-500">{profile.relation}</p>}
                   </div>
-                  <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800">
-                    {profile.role}
-                  </span>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {statusStyle && (
+                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusStyle}`}>
+                        {profile.status}
+                      </span>
+                    )}
+                    {profile.role && (
+                      <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800">
+                        {profile.role}
+                      </span>
+                    )}
+                  </div>
                 </div>
 
                 <dl className="mt-4 space-y-1.5 text-sm text-slate-700">
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500">Status</dt>
-                    <dd className="font-medium">{profile.status}</dd>
-                  </div>
                   <div className="flex justify-between gap-2">
                     <dt className="text-slate-500">MV-ID</dt>
                     <dd className="font-mono text-xs font-semibold text-slate-900">{profile.mvId}</dd>

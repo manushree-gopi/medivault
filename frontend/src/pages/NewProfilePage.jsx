@@ -4,20 +4,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { createProfile } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
 
-function getTodayIsoDate() {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, '0');
-  const day = String(now.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
-}
+import { getTodayIsoDate, validateDemoAadhaar } from '../validation.js';
 
 function validateForm(values, todayIso) {
   const errors = {};
   const fullName = values.fullName.trim();
   const relation = values.relation.trim();
   const contactMobile = values.contactMobile.trim();
-  const aadhaar = values.aadhaar.trim();
 
   if (!fullName) {
     errors.fullName = 'Full name is required.';
@@ -43,8 +36,9 @@ function validateForm(values, todayIso) {
     errors.contactMobile = 'Contact mobile must be exactly 10 digits.';
   }
 
-  if (aadhaar && !/^[0-9]{12}$/.test(aadhaar)) {
-    errors.aadhaar = 'Demo Aadhaar must be exactly 12 digits.';
+  const aadhaarError = validateDemoAadhaar(values.aadhaar);
+  if (aadhaarError) {
+    errors.aadhaar = aadhaarError;
   }
 
   return errors;
@@ -107,8 +101,13 @@ export function NewProfilePage() {
       }
       navigate('/profiles');
     } catch (err) {
-      if (err?.status === 409) {
-        setServerError(err.message || 'A profile with these details already exists.');
+      if (err?.status === 400 || err?.status === 409) {
+        setServerError(
+          err.message ||
+            (err.status === 409
+              ? 'A profile with these details already exists.'
+              : 'Please check the profile details and try again.'),
+        );
       } else {
         setServerError(err?.message || 'Unable to create profile. Please try again.');
       }
@@ -226,7 +225,7 @@ export function NewProfilePage() {
 
         <div>
           <label htmlFor="aadhaar" className="block text-sm font-medium text-slate-700">
-            Demo Aadhaar (not verified)
+            Demo Aadhaar, must start with 0 (not verified)
           </label>
           <input
             id="aadhaar"
@@ -234,7 +233,7 @@ export function NewProfilePage() {
             type="text"
             inputMode="numeric"
             maxLength={12}
-            placeholder="12-digit demo Aadhaar (optional)"
+            placeholder="12-digit demo Aadhaar starting with 0 (optional)"
             value={values.aadhaar}
             onChange={(event) => updateField('aadhaar', event.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"

@@ -252,9 +252,14 @@ export function createProfile(payload) {
   });
 }
 
-export function claimProfile(profileId, dob) {
-  return apiFetch(`/api/profiles/${encodeURIComponent(profileId)}/claim`, {
+export function claimProfile({ mvId, dob, aadhaar }) {
+  const body = { mvId, dob };
+  const trimmedAadhaar = typeof aadhaar === 'string' ? aadhaar.trim() : '';
+  if (trimmedAadhaar) {
+    body.aadhaar = trimmedAadhaar;
+  }
+  return apiFetch('/api/profiles/claim', {
     method: 'POST',
-    body: { dob },
+    body,
   });
 }

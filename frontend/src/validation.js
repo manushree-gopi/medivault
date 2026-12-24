@@ -1,0 +1,26 @@
+const DEMO_AADHAAR_REGEX = /^0[0-9]{11}$/;
+
+/**
+ * Returns today's local calendar date as YYYY-MM-DD for date input bounds and validation.
+ */
+export function getTodayIsoDate() {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/**
+ * Validates an optional demo Aadhaar string (12 digits starting with 0).
+ */
+export function validateDemoAadhaar(value) {
+  const trimmed = typeof value === 'string' ? value.trim() : '';
+  if (!trimmed) {
+    return '';
+  }
+  if (!DEMO_AADHAAR_REGEX.test(trimmed)) {
+    return 'Demo Aadhaar must be exactly 12 digits and start with 0.';
+  }
+  return '';
+}
