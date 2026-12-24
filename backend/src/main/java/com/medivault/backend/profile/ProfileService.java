@@ -18,6 +18,7 @@ import java.security.SecureRandom;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Supplier;
 
 /**
  * Service handling patient profile creation, access-scoped retrieval, and atomic DOB-verified claiming.
@@ -62,12 +63,23 @@ public class ProfileService {
 	 * retrying if a generated mv_id collides.
 	 */
 	public ProfileResponse createProfile(UUID accountId, CreateProfileRequest request) {
+		return executeCreateWithMvIdRetry(
+			() -> createProfileInTransaction(accountId, request),
+			DUPLICATE_PROFILE_MESSAGE
+		);
+	}
+
+	/**
+	 * Runs a profile-creation transaction with retries on generated mv_id collisions and 409 mapping
+	 * for concurrent duplicate Aadhaar inserts.
+	 */
+	public <T> T executeCreateWithMvIdRetry(Supplier<T> action, String aadhaarDuplicateMessage) {
 		for (int attempt = 0; attempt < MAX_CREATE_TRANSACTION_RETRIES; attempt++) {
 			try {
-				return transactionTemplate.execute(status -> createProfileInTransaction(accountId, request));
+				return transactionTemplate.execute(status -> action.get());
 			} catch (DataIntegrityViolationException ex) {
 				if (isConstraintViolation(ex, AADHAAR_UNIQUE_CONSTRAINT)) {
-					throw new ResponseStatusException(HttpStatus.CONFLICT, DUPLICATE_PROFILE_MESSAGE);
+					throw new ResponseStatusException(HttpStatus.CONFLICT, aadhaarDuplicateMessage);
 				}
 				if (isConstraintViolation(ex, MV_ID_UNIQUE_CONSTRAINT) && attempt < MAX_CREATE_TRANSACTION_RETRIES - 1) {
 					continue;
@@ -150,6 +162,7 @@ public class ProfileService {
 
 	private ProfileResponse createProfileInTransaction(UUID accountId, CreateProfileRequest request) {
 		Account caller = requireAccount(accountId);
+		aadhaarHmacService.validateDemoAadhaar(request.aadhaar());
 
 		String aadhaarHash = null;
 		String aadhaarLast4 = null;
@@ -210,7 +223,10 @@ public class ProfileService {
 		);
 	}
 
-	private String generateUniqueMvId() {
+	/**
+	 * Generates a unique MediVault patient identifier (MV- followed by 8 non-ambiguous characters).
+	 */
+	public String generateUniqueMvId() {
 		for (int attempt = 0; attempt < MAX_MV_ID_GENERATION_ATTEMPTS; attempt++) {
 			String candidate = generateMvId();
 			if (!profileRepository.existsByMvId(candidate)) {

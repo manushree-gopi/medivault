@@ -1,7 +1,9 @@
 package com.medivault.backend.profile;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.web.server.ResponseStatusException;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -10,13 +12,14 @@ import java.security.GeneralSecurityException;
 import java.util.HexFormat;
 
 /**
- * Validates AADHAAR_HMAC_SECRET at startup, hashes 12-digit Aadhaar numbers with HMAC-SHA256,
- * and formats stored last-four digits for display.
+ * Validates AADHAAR_HMAC_SECRET at startup, enforces demo Aadhaar rules, hashes 12-digit
+ * Aadhaar numbers with HMAC-SHA256, and formats stored last-four digits for display.
  */
 @Service
 public class AadhaarHmacService {
 
 	private static final String HMAC_ALGORITHM = "HmacSHA256";
+	private static final String DEMO_AADHAAR_MESSAGE = "Use a demo Aadhaar number that starts with 0";
 
 	private final byte[] secretBytes;
 
@@ -25,6 +28,15 @@ public class AadhaarHmacService {
 			throw new IllegalStateException("AADHAAR_HMAC_SECRET environment variable must be configured");
 		}
 		this.secretBytes = hmacSecret.getBytes(StandardCharsets.UTF_8);
+	}
+
+	/**
+	 * Enforces that an optional Aadhaar number uses a demo value starting with 0.
+	 */
+	public void validateDemoAadhaar(String aadhaar) {
+		if (aadhaar != null && !aadhaar.startsWith("0")) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, DEMO_AADHAAR_MESSAGE);
+		}
 	}
 
 	/**

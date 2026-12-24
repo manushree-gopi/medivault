@@ -1,0 +1,748 @@
+package com.medivault.backend.hospital;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.medivault.backend.access.AccessRole;
+import com.medivault.backend.access.AccessStatus;
+import com.medivault.backend.access.ProfileAccess;
+import com.medivault.backend.access.ProfileAccessRepository;
+import com.medivault.backend.account.Account;
+import com.medivault.backend.account.AccountRepository;
+import com.medivault.backend.audit.AuditLog;
+import com.medivault.backend.audit.AuditLogRepository;
+import com.medivault.backend.audit.AuditService;
+import com.medivault.backend.profile.AadhaarHmacService;
+import com.medivault.backend.profile.Gender;
+import com.medivault.backend.profile.Profile;
+import com.medivault.backend.profile.ProfileRepository;
+import com.medivault.backend.profile.ProfileStatus;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.dao.DataAccessException;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
+import java.util.Map;
+import java.util.TimeZone;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.matchesPattern;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * End-to-end MockMvc and Testcontainers tests for hospital front-desk patient profile creation,
+ * duplicate checks, role/hospital isolation, audit logging, listing pagination, and patient claiming.
+ */
+@Testcontainers
+@SpringBootTest
+@AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
+class HospitalPatientControllerIntegrationTest {
+
+	private static final String SUPER_ADMIN_MOBILE = "9999999991";
+	private static final TimeZone ORIGINAL_TIME_ZONE = TimeZone.getDefault();
+
+	static {
+		// Windows JVM on IST reports legacy "Asia/Calcutta", which Postgres 17 rejects in pgjdbc startup.
+		if ("Asia/Calcutta".equals(ORIGINAL_TIME_ZONE.getID())) {
+			TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+		}
+	}
+
+	@Container
+	static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+		DockerImageName.parse("pgvector/pgvector:1.0.0-pg17")
+			.asCompatibleSubstituteFor("postgres")
+	);
+
+	@Autowired
+	private MockMvc mockMvc;
+
+	@Autowired
+	private ObjectMapper objectMapper;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private AccountRepository accountRepository;
+
+	@Autowired
+	private HospitalRepository hospitalRepository;
+
+	@Autowired
+	private HospitalStaffRepository hospitalStaffRepository;
+
+	@Autowired
+	private ProfileRepository profileRepository;
+
+	@Autowired
+	private ProfileAccessRepository profileAccessRepository;
+
+	@Autowired
+	private HospitalPatientLinkRepository hospitalPatientLinkRepository;
+
+	@Autowired
+	private AuditLogRepository auditLogRepository;
+
+	@Autowired
+	private AadhaarHmacService aadhaarHmacService;
+
+	@Autowired
+	private JwtEncoder jwtEncoder;
+
+	@AfterAll
+	static void restoreTimeZone() {
+		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
+	}
+
+	@DynamicPropertySource
+	static void configureProperties(DynamicPropertyRegistry registry) {
+		registry.add("spring.datasource.url", postgres::getJdbcUrl);
+		registry.add("spring.datasource.username", postgres::getUsername);
+		registry.add("spring.datasource.password", postgres::getPassword);
+		registry.add("OTP_HMAC_SECRET", () -> "test-otp-hmac-secret-do-not-use-in-prod");
+		registry.add("AADHAAR_HMAC_SECRET", () -> "test-aadhaar-hmac-secret-do-not-use-in-prod");
+		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
+		registry.add("SUPER_ADMIN_MOBILES", () -> SUPER_ADMIN_MOBILE);
+	}
+
+	@BeforeEach
+	void cleanTables() {
+		jdbcTemplate.execute(
+			"TRUNCATE TABLE refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
+		);
+	}
+
+	@Test
+	void noJwtGives401() throws Exception {
+		UUID hospitalId = UUID.randomUUID();
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Asha Rao",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE",
+					  "contactMobile": "9876543210"
+					}
+					"""))
+			.andExpect(status().isUnauthorized());
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients"))
+			.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void frontDeskCreatesUnclaimedProfileWithLinkAndAuditRowAndNoProfileAccess(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account frontDesk = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Sunrise Hospital", "REG-1");
+		HospitalStaff frontDeskStaff = addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+
+		String demoAadhaar = "012345678901";
+		String patientMobile = "9123456789";
+
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "  Asha Rao  ",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(patientMobile, demoAadhaar)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.id").isNotEmpty())
+			.andExpect(jsonPath("$.mvId").value(matchesPattern("^MV-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$")))
+			.andExpect(jsonPath("$.fullName").value("Asha Rao"))
+			.andExpect(jsonPath("$.dob").value("1985-08-20"))
+			.andExpect(jsonPath("$.gender").value("FEMALE"))
+			.andExpect(jsonPath("$.status").value("UNCLAIMED"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 8901"))
+			.andExpect(jsonPath("$.contactMobile").doesNotExist())
+			.andReturn();
+
+		String responseBody = result.getResponse().getContentAsString();
+		assertThat(responseBody).doesNotContain(demoAadhaar);
+		JsonNode json = objectMapper.readTree(responseBody);
+		UUID profileId = UUID.fromString(json.get("id").asText());
+
+		Profile storedProfile = profileRepository.findById(profileId).orElseThrow();
+		assertThat(storedProfile.getStatus()).isEqualTo(ProfileStatus.UNCLAIMED);
+		assertThat(storedProfile.getCreatedByHospitalId()).isEqualTo(hospitalId);
+		assertThat(storedProfile.getContactMobile()).isEqualTo(patientMobile);
+		assertThat(storedProfile.getAadhaarLast4()).isEqualTo("8901");
+		assertThat(storedProfile.getAadhaarHash()).isEqualTo(aadhaarHmacService.hash(demoAadhaar));
+		assertThat(storedProfile.getClaimAttempts()).isZero();
+
+		assertThat(profileAccessRepository.findByProfile_IdAndStatus(profileId, AccessStatus.ACTIVE)).isEmpty();
+		assertThat(profileAccessRepository.findAll()).isEmpty();
+
+		List<HospitalPatientLink> links = hospitalPatientLinkRepository.findByProfile_Id(profileId);
+		assertThat(links).hasSize(1);
+		HospitalPatientLink link = links.get(0);
+		assertThat(link.getHospital().getId()).isEqualTo(hospitalId);
+		assertThat(link.getStatus()).isEqualTo(HospitalPatientLinkStatus.ACTIVE);
+		assertThat(link.getLinkedByStaff().getId()).isEqualTo(frontDeskStaff.getId());
+		assertThat(link.getLinkedAt()).isNotNull();
+		assertThat(link.getUnlinkedAt()).isNull();
+
+		List<AuditLog> audits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(profileId);
+		assertThat(audits).hasSize(1);
+		AuditLog audit = audits.get(0);
+		assertThat(audit.getActorAccount().getId()).isEqualTo(frontDesk.getId());
+		assertThat(audit.getHospitalId()).isEqualTo(hospitalId);
+		assertThat(audit.getProfileId()).isEqualTo(profileId);
+		assertThat(audit.getAction()).isEqualTo(AuditService.HOSPITAL_PROFILE_CREATED);
+		assertThat(audit.getCreatedAt()).isNotNull();
+
+		Map<String, Object> auditRow = jdbcTemplate.queryForMap(
+			"SELECT * FROM audit_logs WHERE id = ?",
+			audit.getId()
+		);
+		for (Object value : auditRow.values()) {
+			if (value != null) {
+				assertThat(value.toString())
+					.doesNotContain("Asha", "Rao", patientMobile, demoAadhaar);
+			}
+		}
+
+		// HOSPITAL_ADMIN can also create without optional Aadhaar.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Rohan Iyer",
+					  "dob": "1992-03-10",
+					  "gender": "MALE",
+					  "contactMobile": "9123456780"
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.status").value("UNCLAIMED"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+
+		assertThat(output.getAll()).doesNotContain(demoAadhaar);
+	}
+
+	@Test
+	void doctorRemovedStaffOtherHospitalStaffAndPendingHospitalGet404() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account doctorA = createAccount("9876543211");
+		Account nurseA = createAccount("9876543212");
+		Account removedDeskA = createAccount("9876543213");
+		Account adminB = createAccount("9876543214");
+		Account pendingAdmin = createAccount("9876543215");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String nurseAJwt = issueAccessToken(nurseA);
+		String removedDeskAJwt = issueAccessToken(removedDeskA);
+		String adminBJwt = issueAccessToken(adminB);
+		String pendingAdminJwt = issueAccessToken(pendingAdmin);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-B");
+		UUID pendingHospitalId = registerHospital(pendingAdminJwt, "Pending Hospital", "REG-P");
+
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr. Vikram", HospitalRole.DOCTOR);
+		addStaff(adminAJwt, hospitalAId, nurseA.getMobile(), "Nurse Meera", HospitalRole.NURSE);
+		HospitalStaff removedDesk = addStaff(adminAJwt, hospitalAId, removedDeskA.getMobile(), "Desk Removed", HospitalRole.FRONT_DESK);
+		mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
+				"/api/hospitals/" + hospitalAId + "/staff/" + removedDesk.getId()
+			).header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt))
+			.andExpect(status().isNoContent());
+
+		String payload = """
+			{
+			  "fullName": "Test Patient",
+			  "dob": "1990-01-01",
+			  "gender": "OTHER",
+			  "contactMobile": "9000000001"
+			}
+			""";
+
+		// DOCTOR, NURSE, and REMOVED FRONT_DESK get 404 on create and list.
+		for (String unauthorizedJwt : new String[]{doctorAJwt, nurseAJwt, removedDeskAJwt}) {
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(payload))
+				.andExpect(status().isNotFound());
+
+			mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedJwt))
+				.andExpect(status().isNotFound());
+		}
+
+		// Staff of Hospital A cannot create or list in Hospital B (404).
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(payload))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt))
+			.andExpect(status().isNotFound());
+
+		// PENDING hospital cannot create or list (404).
+		mockMvc.perform(post("/api/hospitals/" + pendingHospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + pendingAdminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(payload))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(get("/api/hospitals/" + pendingHospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + pendingAdminJwt))
+			.andExpect(status().isNotFound());
+
+		assertThat(profileRepository.count()).isZero();
+	}
+
+	@Test
+	void validationRejectsNonZeroAadhaarMissingMobileAndBadInputsWithoutLoggingAadhaar(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminJwt = issueAccessToken(admin);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Care Hospital", "REG-C");
+
+		String nonZeroAadhaar = "123456789012";
+		String shortAadhaar = "01234567890";
+
+		// 12-digit Aadhaar not starting with 0 must return 400 with exact message.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Asha Rao",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE",
+					  "contactMobile": "9876543211",
+					  "aadhaar": "%s"
+					}
+					""".formatted(nonZeroAadhaar)))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Use a demo Aadhaar number that starts with 0"));
+
+		// Short/malformed Aadhaar rejected.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Asha Rao",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE",
+					  "contactMobile": "9876543211",
+					  "aadhaar": "%s"
+					}
+					""".formatted(shortAadhaar)))
+			.andExpect(status().isBadRequest());
+
+		// Mobile is required and must be 10 digits.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Asha Rao",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE"
+					}
+					"""))
+			.andExpect(status().isBadRequest());
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Asha Rao",
+					  "dob": "1985-08-20",
+					  "gender": "FEMALE",
+					  "contactMobile": "12345"
+					}
+					"""))
+			.andExpect(status().isBadRequest());
+
+		// Future DOB rejected.
+		String tomorrow = LocalDate.now().plusDays(1).toString();
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Future Baby",
+					  "dob": "%s",
+					  "gender": "MALE",
+					  "contactMobile": "9876543211"
+					}
+					""".formatted(tomorrow)))
+			.andExpect(status().isBadRequest());
+
+		assertThat(profileRepository.count()).isZero();
+		assertThat(output.getAll())
+			.doesNotContain(nonZeroAadhaar)
+			.doesNotContain(shortAadhaar);
+	}
+
+	@Test
+	void duplicateAadhaarAndDuplicateMobileDobNameReturnGeneric409AndNoAadhaarLeaks(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-B");
+
+		String demoAadhaar = "099988887777";
+		MvcResult created = mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Priya Nair",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "9111111111",
+					  "aadhaar": "%s"
+					}
+					""".formatted(demoAadhaar)))
+			.andExpect(status().isCreated())
+			.andReturn();
+
+		String existingMvId = objectMapper.readTree(created.getResponse().getContentAsString()).get("mvId").asText();
+		String existingId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asText();
+
+		// Duplicate Aadhaar (even from Hospital B with different name/dob/mobile) gives 409 with no details.
+		MvcResult dupAadhaarResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Different Person",
+					  "dob": "1980-01-01",
+					  "gender": "MALE",
+					  "contactMobile": "9222222222",
+					  "aadhaar": "%s"
+					}
+					""".formatted(demoAadhaar)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error").value("A matching profile already exists"))
+			.andReturn();
+
+		assertThat(dupAadhaarResult.getResponse().getContentAsString())
+			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, hospitalAId.toString());
+
+		// Duplicate mobile + dob + case-insensitive full name (without Aadhaar) gives 409 with no details.
+		MvcResult dupNameMobileResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "  PRIYA nair ",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "9111111111"
+					}
+					"""))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error").value("A matching profile already exists"))
+			.andReturn();
+
+		assertThat(dupNameMobileResult.getResponse().getContentAsString())
+			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, hospitalAId.toString());
+
+		// Same mobile + dob but different name is allowed (e.g., family member sharing phone).
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Twin Sister",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "9111111111"
+					}
+					"""))
+			.andExpect(status().isCreated());
+
+		Map<String, Object> row = jdbcTemplate.queryForMap(
+			"SELECT * FROM profiles WHERE id = ?",
+			UUID.fromString(existingId)
+		);
+		assertThat(row.get("aadhaar_last4")).isEqualTo("7777");
+		assertThat(row.get("aadhaar_hash")).isEqualTo(aadhaarHmacService.hash(demoAadhaar));
+		for (Object value : row.values()) {
+			if (value != null) {
+				assertThat(value.toString()).doesNotContain(demoAadhaar);
+			}
+		}
+
+		assertThat(output.getAll()).doesNotContain(demoAadhaar);
+	}
+
+	@Test
+	void listShowsOnlyActiveLinksForHospitalWithPagingAndEndToEndClaimWorks() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account frontDeskA = createAccount("9876543211");
+		Account adminB = createAccount("9876543212");
+		Account patientAccount = createAccount("9333333331");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String frontDeskAJwt = issueAccessToken(frontDeskA);
+		String adminBJwt = issueAccessToken(adminB);
+		String patientJwt = issueAccessToken(patientAccount);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-B");
+		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Front Desk A", HospitalRole.FRONT_DESK);
+
+		String patientOneId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient One", "1985-08-20", patientAccount.getMobile(), "011122223331");
+		createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Two", "1986-01-01", "9333333332", null);
+		createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Three", "1987-02-02", "9333333333", null);
+		createHospitalPatient(adminBJwt, hospitalBId, "Hospital B Patient", "1988-03-03", "9444444444", null);
+
+		// Create an UNLINKED row in Hospital A and ensure it is excluded from listing.
+		Profile unlinkedProfile = new Profile();
+		unlinkedProfile.setMvId("MV-UNLINK01");
+		unlinkedProfile.setFullName("Unlinked Patient");
+		unlinkedProfile.setDob(LocalDate.of(1980, 1, 1));
+		unlinkedProfile.setGender(Gender.MALE);
+		unlinkedProfile.setContactMobile("9555555555");
+		unlinkedProfile.setStatus(ProfileStatus.UNCLAIMED);
+		unlinkedProfile.setCreatedByHospitalId(hospitalAId);
+		unlinkedProfile = profileRepository.saveAndFlush(unlinkedProfile);
+
+		Hospital hospitalA = hospitalRepository.findById(hospitalAId).orElseThrow();
+		HospitalStaff adminAStaff = hospitalStaffRepository
+			.findByHospitalIdAndAccountIdAndStatusWithHospital(hospitalAId, adminA.getId(), HospitalStaffStatus.ACTIVE)
+			.orElseThrow();
+		HospitalPatientLink unlinkedRow = new HospitalPatientLink();
+		unlinkedRow.setHospital(hospitalA);
+		unlinkedRow.setProfile(unlinkedProfile);
+		unlinkedRow.setLinkedByStaff(adminAStaff);
+		unlinkedRow.setStatus(HospitalPatientLinkStatus.UNLINKED);
+		unlinkedRow.setUnlinkedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(unlinkedRow);
+
+		// Hospital A page 0 size 2 -> newest 2 of 3 active links.
+		MvcResult page0Result = mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=0&size=2")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(2)))
+			.andExpect(jsonPath("$.page").value(0))
+			.andExpect(jsonPath("$.size").value(2))
+			.andExpect(jsonPath("$.totalElements").value(3))
+			.andExpect(jsonPath("$.totalPages").value(2))
+			.andExpect(jsonPath("$.content[0].fullName").value("Patient Three"))
+			.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"))
+			.andExpect(jsonPath("$.content[0].mvId").isNotEmpty())
+			.andExpect(jsonPath("$.content[0].linkedAt").isNotEmpty())
+			.andExpect(jsonPath("$.content[1].fullName").value("Patient Two"))
+			.andReturn();
+
+		assertThat(page0Result.getResponse().getContentAsString())
+			.doesNotContain("Hospital B Patient", "Unlinked Patient", "9333333333", "011122223331");
+
+		// Hospital A page 1 size 2 -> oldest 1 of 3 active links.
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=1&size=2")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].fullName").value("Patient One"))
+			.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"));
+
+		// Hospital B sees only its own patient.
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].fullName").value("Hospital B Patient"));
+
+		// Invalid paging bounds are rejected with 400.
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=0&size=51")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
+			.andExpect(status().isBadRequest());
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=-1&size=10")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
+			.andExpect(status().isBadRequest());
+
+		// Matching mobile account sees Patient One in GET /api/profiles/claimable and can claim it end-to-end.
+		mockMvc.perform(get("/api/profiles/claimable")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].id").value(patientOneId))
+			.andExpect(jsonPath("$[0].maskedName").value("P**********"));
+
+		mockMvc.perform(post("/api/profiles/" + patientOneId + "/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"dob\":\"1985-08-20\"}"))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(patientOneId))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 3331"));
+
+		// After claiming, Hospital A list reflects the profile's updated ACTIVE status.
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=1&size=2")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content[0].fullName").value("Patient One"))
+			.andExpect(jsonPath("$.content[0].status").value("ACTIVE"));
+
+		// Verify audit_logs rows created during this test cannot be updated or deleted.
+		UUID anyAuditId = auditLogRepository.findAll().get(0).getId();
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"UPDATE audit_logs SET action = 'OTHER' WHERE id = ?",
+			anyAuditId
+		)).isInstanceOf(DataAccessException.class);
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"DELETE FROM audit_logs WHERE id = ?",
+			anyAuditId
+		)).isInstanceOf(DataAccessException.class);
+	}
+
+	private String createHospitalPatient(
+		String staffJwt,
+		UUID hospitalId,
+		String fullName,
+		String dob,
+		String contactMobile,
+		String aadhaar
+	) throws Exception {
+		String aadhaarPart = aadhaar != null ? ", \"aadhaar\": \"" + aadhaar + "\"" : "";
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "%s",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s"%s
+					}
+					""".formatted(fullName, dob, contactMobile, aadhaarPart)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText();
+	}
+
+	private UUID registerHospital(String jwt, String name, String regNumber) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(
+					new RegisterHospitalRequest(name, regNumber, "Bengaluru", "Admin")
+				)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+	}
+
+	private UUID registerAndApproveHospital(
+		String adminJwt,
+		String superAdminJwt,
+		String name,
+		String regNumber
+	) throws Exception {
+		UUID hospitalId = registerHospital(adminJwt, name, regNumber);
+		mockMvc.perform(post("/api/admin/hospitals/" + hospitalId + "/approve")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + superAdminJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("ACTIVE"));
+		return hospitalId;
+	}
+
+	private HospitalStaff addStaff(
+		String adminJwt,
+		UUID hospitalId,
+		String mobile,
+		String fullName,
+		HospitalRole role
+	) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(new AddHospitalStaffRequest(mobile, fullName, role))))
+			.andExpect(status().isCreated())
+			.andReturn();
+		UUID staffId = UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+		return hospitalStaffRepository.findById(staffId).orElseThrow();
+	}
+
+	private Account createAccount(String mobile) {
+		Account account = new Account();
+		account.setMobile(mobile);
+		return accountRepository.saveAndFlush(account);
+	}
+
+	private String issueAccessToken(Account account) {
+		Instant now = Instant.now();
+		JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+		JwtClaimsSet claims = JwtClaimsSet.builder()
+			.subject(account.getId().toString())
+			.issuedAt(now)
+			.expiresAt(now.plus(Duration.ofMinutes(15)))
+			.build();
+		return jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+	}
+
+}

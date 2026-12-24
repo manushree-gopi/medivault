@@ -138,7 +138,7 @@ class ProfileControllerIntegrationTest {
 					  "gender": "MALE",
 					  "relation": "SELF",
 					  "contactMobile": "9876543210",
-					  "aadhaar": "123456789012"
+					  "aadhaar": "023456789012"
 					}
 					"""))
 			.andExpect(status().isCreated())
@@ -156,13 +156,13 @@ class ProfileControllerIntegrationTest {
 		JsonNode json = objectMapper.readTree(result.getResponse().getContentAsString());
 		UUID profileId = UUID.fromString(json.get("id").asText());
 		String mvId = json.get("mvId").asText();
-		assertThat(mvId).doesNotContain("Aarav", "Mehta", "1995", "9876543210", "123456789012");
+		assertThat(mvId).doesNotContain("Aarav", "Mehta", "1995", "9876543210", "023456789012");
 
 		Profile storedProfile = profileRepository.findById(profileId).orElseThrow();
 		assertThat(storedProfile.getStatus()).isEqualTo(ProfileStatus.ACTIVE);
 		assertThat(storedProfile.getClaimAttempts()).isZero();
 		assertThat(storedProfile.getAadhaarLast4()).isEqualTo("9012");
-		assertThat(storedProfile.getAadhaarHash()).isEqualTo(aadhaarHmacService.hash("123456789012"));
+		assertThat(storedProfile.getAadhaarHash()).isEqualTo(aadhaarHmacService.hash("023456789012"));
 
 		List<ProfileAccess> grants = profileAccessRepository.findByProfile_IdAndStatus(profileId, AccessStatus.ACTIVE);
 		assertThat(grants).hasSize(1);
@@ -312,7 +312,7 @@ class ProfileControllerIntegrationTest {
 					  "fullName": "Neha Kapoor",
 					  "dob": "1992-07-21",
 					  "gender": "FEMALE",
-					  "aadhaar": "555566667777"
+					  "aadhaar": "055566667777"
 					}
 					"""))
 			.andExpect(status().isCreated());
@@ -325,7 +325,7 @@ class ProfileControllerIntegrationTest {
 					  "fullName": "Someone Else",
 					  "dob": "1990-01-01",
 					  "gender": "FEMALE",
-					  "aadhaar": "555566667777"
+					  "aadhaar": "055566667777"
 					}
 					"""))
 			.andExpect(status().isConflict())
@@ -333,7 +333,7 @@ class ProfileControllerIntegrationTest {
 			.andReturn();
 
 		assertThat(conflictResult.getResponse().getContentAsString())
-			.doesNotContain("Neha", "Kapoor", accountA.getId().toString(), "555566667777");
+			.doesNotContain("Neha", "Kapoor", accountA.getId().toString(), "055566667777");
 	}
 
 	@Test
@@ -342,7 +342,7 @@ class ProfileControllerIntegrationTest {
 		Account accountB = createAccount("9876543211");
 		String jwtA = issueAccessToken(accountA);
 		String jwtB = issueAccessToken(accountB);
-		String demoAadhaar = "888899990000";
+		String demoAadhaar = "088899990000";
 		String badAadhaar = "11112222333";
 
 		MvcResult createResult = mockMvc.perform(post("/api/profiles")
@@ -439,6 +439,20 @@ class ProfileControllerIntegrationTest {
 						""".formatted(badAadhaar)))
 				.andExpect(status().isBadRequest());
 		}
+
+		mockMvc.perform(post("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Non Demo Aadhaar",
+					  "dob": "1990-01-01",
+					  "gender": "MALE",
+					  "aadhaar": "123456789012"
+					}
+					"""))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Use a demo Aadhaar number that starts with 0"));
 
 		String tomorrow = LocalDate.now().plusDays(1).toString();
 		mockMvc.perform(post("/api/profiles")

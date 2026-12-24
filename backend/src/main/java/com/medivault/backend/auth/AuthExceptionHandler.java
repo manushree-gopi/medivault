@@ -3,6 +3,7 @@ package com.medivault.backend.auth;
 import com.medivault.backend.account.AccountController;
 import com.medivault.backend.hospital.AdminHospitalController;
 import com.medivault.backend.hospital.HospitalController;
+import com.medivault.backend.hospital.HospitalPatientController;
 import com.medivault.backend.profile.ProfileController;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
@@ -23,6 +24,7 @@ import java.util.Map;
 	AccountController.class,
 	ProfileController.class,
 	HospitalController.class,
+	HospitalPatientController.class,
 	AdminHospitalController.class
 })
 public class AuthExceptionHandler {
