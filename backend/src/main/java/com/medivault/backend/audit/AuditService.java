@@ -12,6 +12,7 @@ import java.util.UUID;
 public class AuditService {
 
 	public static final String HOSPITAL_PROFILE_CREATED = "HOSPITAL_PROFILE_CREATED";
+	public static final String PROFILE_CLAIMED = "PROFILE_CLAIMED";
 
 	private final AuditLogRepository auditLogRepository;
 

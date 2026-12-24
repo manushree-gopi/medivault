@@ -66,15 +66,14 @@ public class ProfileController {
 	}
 
 	/**
-	 * Claims an unclaimed profile for the caller after verifying the date of birth.
+	 * Claims an unclaimed profile for the caller after verifying MV-ID, mobile, DOB, and recorded Aadhaar.
 	 */
-	@PostMapping("/{id}/claim")
+	@PostMapping("/claim")
 	public ProfileResponse claimProfile(
 		@AuthenticationPrincipal Jwt jwt,
-		@PathVariable UUID id,
 		@Valid @RequestBody ClaimProfileRequest request
 	) {
-		return profileService.claimProfile(parseAccountId(jwt), id, request);
+		return profileService.claimProfile(parseAccountId(jwt), request);
 	}
 
 	private static UUID parseAccountId(Jwt jwt) {

@@ -623,23 +623,41 @@ class HospitalPatientControllerIntegrationTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
 			.andExpect(status().isBadRequest());
 
-		// Matching mobile account sees Patient One in GET /api/profiles/claimable and can claim it end-to-end.
+		// Matching mobile account sees Patient One in GET /api/profiles/claimable (masked name only) and can claim it via MV-ID.
+		Profile patientOne = profileRepository.findById(UUID.fromString(patientOneId)).orElseThrow();
+
 		mockMvc.perform(get("/api/profiles/claimable")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$", hasSize(1)))
-			.andExpect(jsonPath("$[0].id").value(patientOneId))
-			.andExpect(jsonPath("$[0].maskedName").value("P**********"));
+			.andExpect(jsonPath("$[0].maskedName").value("P**********"))
+			.andExpect(jsonPath("$[0].id").doesNotExist());
 
-		mockMvc.perform(post("/api/profiles/" + patientOneId + "/claim")
+		mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1985-08-20\"}"))
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1985-08-20",
+					  "aadhaar": "011122223331"
+					}
+					""".formatted(patientOne.getMvId())))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.id").value(patientOneId))
+			.andExpect(jsonPath("$.mvId").value(patientOne.getMvId()))
 			.andExpect(jsonPath("$.status").value("ACTIVE"))
 			.andExpect(jsonPath("$.role").value("OWNER"))
 			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 3331"));
+
+		List<AuditLog> patientOneAudits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(patientOne.getId());
+		assertThat(patientOneAudits)
+			.extracting(AuditLog::getAction)
+			.containsExactly(AuditService.HOSPITAL_PROFILE_CREATED, AuditService.PROFILE_CLAIMED);
+		AuditLog claimedAudit = patientOneAudits.get(1);
+		assertThat(claimedAudit.getActorAccount().getId()).isEqualTo(patientAccount.getId());
+		assertThat(claimedAudit.getHospitalId()).isEqualTo(hospitalAId);
+		assertThat(claimedAudit.getProfileId()).isEqualTo(patientOne.getId());
 
 		// After claiming, Hospital A list reflects the profile's updated ACTIVE status.
 		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=1&size=2")

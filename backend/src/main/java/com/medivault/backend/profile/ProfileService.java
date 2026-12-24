@@ -6,6 +6,7 @@ import com.medivault.backend.access.ProfileAccess;
 import com.medivault.backend.access.ProfileAccessRepository;
 import com.medivault.backend.account.Account;
 import com.medivault.backend.account.AccountRepository;
+import com.medivault.backend.audit.AuditService;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
@@ -41,6 +42,7 @@ public class ProfileService {
 	private final ProfileAccessRepository profileAccessRepository;
 	private final AccountRepository accountRepository;
 	private final AadhaarHmacService aadhaarHmacService;
+	private final AuditService auditService;
 	private final TransactionTemplate transactionTemplate;
 	private final SecureRandom secureRandom = new SecureRandom();
 
@@ -49,12 +51,14 @@ public class ProfileService {
 		ProfileAccessRepository profileAccessRepository,
 		AccountRepository accountRepository,
 		AadhaarHmacService aadhaarHmacService,
+		AuditService auditService,
 		TransactionTemplate transactionTemplate
 	) {
 		this.profileRepository = profileRepository;
 		this.profileAccessRepository = profileAccessRepository;
 		this.accountRepository = accountRepository;
 		this.aadhaarHmacService = aadhaarHmacService;
+		this.auditService = auditService;
 		this.transactionTemplate = transactionTemplate;
 	}
 
@@ -115,25 +119,25 @@ public class ProfileService {
 	}
 
 	/**
-	 * Lists UNCLAIMED profiles matching the caller's mobile number with only ID and masked name.
+	 * Lists UNCLAIMED profiles matching the caller's mobile number with masked names only.
 	 */
 	@Transactional(readOnly = true)
 	public List<ClaimableProfileResponse> listClaimableProfiles(UUID accountId) {
 		Account caller = requireAccount(accountId);
 		return profileRepository.findByStatusAndContactMobileOrderByCreatedAtAsc(ProfileStatus.UNCLAIMED, caller.getMobile())
 			.stream()
-			.map(profile -> new ClaimableProfileResponse(profile.getId(), maskName(profile.getFullName())))
+			.map(profile -> new ClaimableProfileResponse(maskName(profile.getFullName())))
 			.toList();
 	}
 
 	/**
-	 * Claims an UNCLAIMED profile for the caller when mobile and DOB match within 5 attempts.
+	 * Claims an UNCLAIMED profile by MV-ID when caller mobile, attempt limit, DOB, and recorded Aadhaar match.
 	 */
 	// Commit claim_attempts increments even when rejecting with 404.
 	@Transactional(noRollbackFor = ResponseStatusException.class)
-	public ProfileResponse claimProfile(UUID accountId, UUID profileId, ClaimProfileRequest request) {
+	public ProfileResponse claimProfile(UUID accountId, ClaimProfileRequest request) {
 		Account caller = requireAccount(accountId);
-		Profile profile = profileRepository.findByIdForUpdate(profileId)
+		Profile profile = profileRepository.findByMvIdForUpdate(request.mvId().trim())
 			.orElseThrow(ProfileService::notFound);
 
 		if (profile.getStatus() != ProfileStatus.UNCLAIMED) {
@@ -145,19 +149,35 @@ public class ProfileService {
 		if (profile.getClaimAttempts() >= MAX_CLAIM_ATTEMPTS) {
 			throw notFound();
 		}
-		if (!profile.getDob().equals(request.dob())) {
+		if (!profile.getDob().equals(request.dob()) || !matchesRecordedAadhaar(profile, request.aadhaar())) {
 			profile.setClaimAttempts(profile.getClaimAttempts() + 1);
 			profileRepository.saveAndFlush(profile);
 			throw notFound();
 		}
 
 		profile.setStatus(ProfileStatus.ACTIVE);
+		profile.setClaimAttempts(0);
 		Profile savedProfile = profileRepository.saveAndFlush(profile);
 
 		ProfileAccess ownerAccess = createOwnerAccess(savedProfile, caller);
 		profileAccessRepository.saveAndFlush(ownerAccess);
 
+		auditService.log(
+			caller,
+			savedProfile.getCreatedByHospitalId(),
+			savedProfile.getId(),
+			AuditService.PROFILE_CLAIMED
+		);
+
 		return toProfileResponse(savedProfile, AccessRole.OWNER);
+	}
+
+	private boolean matchesRecordedAadhaar(Profile profile, String aadhaar) {
+		String recordedHash = profile.getAadhaarHash();
+		if (recordedHash == null) {
+			return true;
+		}
+		return aadhaarHmacService.matchesHash(aadhaar, recordedHash);
 	}
 
 	private ProfileResponse createProfileInTransaction(UUID accountId, CreateProfileRequest request) {

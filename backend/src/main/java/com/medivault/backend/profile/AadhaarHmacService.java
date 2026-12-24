@@ -9,6 +9,7 @@ import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
+import java.security.MessageDigest;
 import java.util.HexFormat;
 
 /**
@@ -54,6 +55,18 @@ public class AadhaarHmacService {
 		} catch (GeneralSecurityException ex) {
 			throw new IllegalStateException("Failed to compute Aadhaar HMAC", ex);
 		}
+	}
+
+	/**
+	 * Checks in constant time whether a 12-digit Aadhaar matches a stored HMAC-SHA256 hash.
+	 */
+	public boolean matchesHash(String aadhaar, String expectedHash) {
+		if (aadhaar == null || expectedHash == null || !aadhaar.matches("^[0-9]{12}$")) {
+			return false;
+		}
+		byte[] candidateBytes = hash(aadhaar).getBytes(StandardCharsets.UTF_8);
+		byte[] expectedBytes = expectedHash.getBytes(StandardCharsets.UTF_8);
+		return MessageDigest.isEqual(candidateBytes, expectedBytes);
 	}
 
 	/**

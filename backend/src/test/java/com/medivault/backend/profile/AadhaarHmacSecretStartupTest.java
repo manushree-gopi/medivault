@@ -44,9 +44,14 @@ class AadhaarHmacSecretStartupTest {
 				assertThat(context).hasNotFailed();
 				assertThat(context).hasSingleBean(AadhaarHmacService.class);
 				AadhaarHmacService service = context.getBean(AadhaarHmacService.class);
-				assertThat(service.hash("123456789012"))
+				String hash = service.hash("123456789012");
+				assertThat(hash)
 					.hasSize(64)
 					.matches("^[0-9a-f]{64}$");
+				assertThat(service.matchesHash("123456789012", hash)).isTrue();
+				assertThat(service.matchesHash("123456789013", hash)).isFalse();
+				assertThat(service.matchesHash(null, hash)).isFalse();
+				assertThat(service.matchesHash("12345", hash)).isFalse();
 				assertThat(service.maskLast4("9012")).isEqualTo("XXXX XXXX 9012");
 			});
 	}

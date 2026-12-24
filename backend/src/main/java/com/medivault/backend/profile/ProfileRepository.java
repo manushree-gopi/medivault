@@ -39,7 +39,7 @@ public interface ProfileRepository extends JpaRepository<Profile, UUID> {
 	);
 
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
-	@Query("select p from Profile p where p.id = :id")
-	Optional<Profile> findByIdForUpdate(@Param("id") UUID id);
+	@Query("select p from Profile p where p.mvId = :mvId")
+	Optional<Profile> findByMvIdForUpdate(@Param("mvId") String mvId);
 
 }

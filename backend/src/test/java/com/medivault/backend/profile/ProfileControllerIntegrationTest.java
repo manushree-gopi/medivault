@@ -8,6 +8,9 @@ import com.medivault.backend.access.ProfileAccess;
 import com.medivault.backend.access.ProfileAccessRepository;
 import com.medivault.backend.account.Account;
 import com.medivault.backend.account.AccountRepository;
+import com.medivault.backend.audit.AuditLog;
+import com.medivault.backend.audit.AuditLogRepository;
+import com.medivault.backend.audit.AuditService;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -94,6 +97,9 @@ class ProfileControllerIntegrationTest {
 	private ProfileAccessRepository profileAccessRepository;
 
 	@Autowired
+	private AuditLogRepository auditLogRepository;
+
+	@Autowired
 	private AadhaarHmacService aadhaarHmacService;
 
 	@Autowired
@@ -116,11 +122,9 @@ class ProfileControllerIntegrationTest {
 
 	@BeforeEach
 	void cleanTables() {
-		jdbcTemplate.execute("DELETE FROM refresh_tokens");
-		jdbcTemplate.execute("DELETE FROM otp_requests");
-		jdbcTemplate.execute("DELETE FROM profile_access");
-		jdbcTemplate.execute("DELETE FROM profiles");
-		jdbcTemplate.execute("DELETE FROM accounts");
+		jdbcTemplate.execute(
+			"TRUNCATE TABLE refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
+		);
 	}
 
 	@Test
@@ -224,9 +228,9 @@ class ProfileControllerIntegrationTest {
 		mockMvc.perform(get("/api/profiles/claimable"))
 			.andExpect(status().isUnauthorized());
 
-		mockMvc.perform(post("/api/profiles/" + someId + "/claim")
+		mockMvc.perform(post("/api/profiles/claim")
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1990-01-01\"}"))
+				.content("{\"mvId\":\"MV-CLM00001\",\"dob\":\"1990-01-01\"}"))
 			.andExpect(status().isUnauthorized());
 	}
 
@@ -530,22 +534,32 @@ class ProfileControllerIntegrationTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$", hasSize(1)))
-			.andExpect(jsonPath("$[0].id").value(claimableForA.getId().toString()))
 			.andExpect(jsonPath("$[0].maskedName").value("A*******"))
+			.andExpect(jsonPath("$[0].id").doesNotExist())
 			.andReturn();
 
 		String responseBody = result.getResponse().getContentAsString();
 		JsonNode items = objectMapper.readTree(responseBody);
 		assertThat(items).hasSize(1);
-		assertThat(items.get(0).size()).isEqualTo(2);
+		assertThat(items.get(0).size()).isEqualTo(1);
 		assertThat(responseBody)
-			.doesNotContain("Asha", "Rao", "1985-08-20", "Vikram", "Meera", "MV-CLM00001", accountA.getMobile());
+			.doesNotContain(
+				claimableForA.getId().toString(),
+				"Asha",
+				"Rao",
+				"1985-08-20",
+				"Vikram",
+				"Meera",
+				"MV-CLM00001",
+				accountA.getMobile()
+			);
 	}
 
 	@Test
-	void claimWithRightDobWorksInSingleTransaction() throws Exception {
+	void claimWithRightMvIdMobileDobAndAadhaarSucceedsAndWritesAuditRow(CapturedOutput output) throws Exception {
 		Account accountA = createAccount("9876543210");
 		String jwtA = issueAccessToken(accountA);
+		String demoAadhaar = "012345678901";
 
 		Profile unclaimed = insertProfile(
 			"MV-CLM10001",
@@ -553,29 +567,78 @@ class ProfileControllerIntegrationTest {
 			LocalDate.of(1985, 8, 20),
 			Gender.FEMALE,
 			accountA.getMobile(),
-			ProfileStatus.UNCLAIMED
+			ProfileStatus.UNCLAIMED,
+			demoAadhaar
 		);
+		unclaimed.setClaimAttempts(2);
+		profileRepository.saveAndFlush(unclaimed);
 
+		// Old /{id}/claim endpoint is removed.
 		mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("{\"dob\":\"1985-08-20\"}"))
+			.andExpect(status().isNotFound());
+
+		MvcResult claimResult = mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM10001",
+					  "dob": "1985-08-20",
+					  "aadhaar": "%s"
+					}
+					""".formatted(demoAadhaar)))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.id").value(unclaimed.getId().toString()))
 			.andExpect(jsonPath("$.mvId").value("MV-CLM10001"))
 			.andExpect(jsonPath("$.fullName").value("Asha Rao"))
 			.andExpect(jsonPath("$.dob").value("1985-08-20"))
+			.andExpect(jsonPath("$.gender").value("FEMALE"))
 			.andExpect(jsonPath("$.status").value("ACTIVE"))
-			.andExpect(jsonPath("$.role").value("OWNER"));
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 8901"))
+			.andReturn();
+
+		String claimBody = claimResult.getResponse().getContentAsString();
+		assertThat(claimBody).doesNotContain(demoAadhaar);
+
+		MvcResult getResult = mockMvc.perform(get("/api/profiles/" + unclaimed.getId())
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA))
+			.andExpect(status().isOk())
+			.andReturn();
+		assertThat(objectMapper.readTree(claimBody))
+			.isEqualTo(objectMapper.readTree(getResult.getResponse().getContentAsString()));
 
 		Profile claimed = profileRepository.findById(unclaimed.getId()).orElseThrow();
 		assertThat(claimed.getStatus()).isEqualTo(ProfileStatus.ACTIVE);
+		assertThat(claimed.getClaimAttempts()).isZero();
 
 		List<ProfileAccess> grants = profileAccessRepository.findByProfile_IdAndStatus(unclaimed.getId(), AccessStatus.ACTIVE);
 		assertThat(grants).hasSize(1);
 		assertThat(grants.get(0).getAccount().getId()).isEqualTo(accountA.getId());
 		assertThat(grants.get(0).getRole()).isEqualTo(AccessRole.OWNER);
 		assertThat(grants.get(0).isCanGenerateQr()).isTrue();
+
+		List<AuditLog> audits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(unclaimed.getId());
+		assertThat(audits).hasSize(1);
+		AuditLog audit = audits.get(0);
+		assertThat(audit.getAction()).isEqualTo(AuditService.PROFILE_CLAIMED);
+		assertThat(audit.getActorAccount().getId()).isEqualTo(accountA.getId());
+		assertThat(audit.getHospitalId()).isNull();
+		assertThat(audit.getProfileId()).isEqualTo(unclaimed.getId());
+
+		Map<String, Object> auditRow = jdbcTemplate.queryForMap(
+			"SELECT * FROM audit_logs WHERE id = ?",
+			audit.getId()
+		);
+		for (Object value : auditRow.values()) {
+			if (value != null) {
+				assertThat(value.toString())
+					.doesNotContain("Asha", "Rao", "1985-08-20", accountA.getMobile(), demoAadhaar, "MV-CLM10001");
+			}
+		}
 
 		mockMvc.perform(get("/api/profiles/claimable")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA))
@@ -588,12 +651,78 @@ class ProfileControllerIntegrationTest {
 			.andExpect(jsonPath("$", hasSize(1)))
 			.andExpect(jsonPath("$[0].id").value(unclaimed.getId().toString()))
 			.andExpect(jsonPath("$[0].role").value("OWNER"));
+
+		String logs = output.getAll();
+		assertThat(logs).doesNotContain(demoAadhaar);
+		assertThat(logs.lines().filter(line -> line.contains("MV-CLM10001") && line.contains(accountA.getMobile()))).isEmpty();
 	}
 
 	@Test
-	void wrongDobFailsAndAfterFiveWrongTriesRightDobAlsoFails() throws Exception {
+	void claimWithoutRecordedAadhaarWorksWithDobOnlyAndIgnoresSentAadhaar() throws Exception {
 		Account accountA = createAccount("9876543210");
 		String jwtA = issueAccessToken(accountA);
+
+		Profile noAadhaarProfile = insertProfile(
+			"MV-CLM10002",
+			"Kiran Das",
+			LocalDate.of(1992, 4, 15),
+			Gender.MALE,
+			accountA.getMobile(),
+			ProfileStatus.UNCLAIMED
+		);
+
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM10002",
+					  "dob": "1992-04-15"
+					}
+					"""))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(noAadhaarProfile.getId().toString()))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+
+		assertThat(auditLogRepository.findByProfileIdOrderByCreatedAtAsc(noAadhaarProfile.getId()))
+			.extracting(AuditLog::getAction)
+			.containsExactly(AuditService.PROFILE_CLAIMED);
+
+		// Any Aadhaar sent for a profile without recorded Aadhaar is ignored.
+		Profile secondNoAadhaar = insertProfile(
+			"MV-CLM10003",
+			"Neha Sen",
+			LocalDate.of(1993, 6, 18),
+			Gender.FEMALE,
+			accountA.getMobile(),
+			ProfileStatus.UNCLAIMED
+		);
+
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM10003",
+					  "dob": "1993-06-18",
+					  "aadhaar": "099988887777"
+					}
+					"""))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(secondNoAadhaar.getId().toString()))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+	}
+
+	@Test
+	void wrongDobOrWrongAadhaarIncreasesAttemptsAndLocksAfterFiveTries(CapturedOutput output) throws Exception {
+		Account accountA = createAccount("9876543210");
+		String jwtA = issueAccessToken(accountA);
+		String recordedAadhaar = "022233334444";
+		String wrongAadhaar = "099988887777";
 
 		Profile unclaimed = insertProfile(
 			"MV-CLM20001",
@@ -601,14 +730,72 @@ class ProfileControllerIntegrationTest {
 			LocalDate.of(1990, 5, 10),
 			Gender.FEMALE,
 			accountA.getMobile(),
-			ProfileStatus.UNCLAIMED
+			ProfileStatus.UNCLAIMED,
+			recordedAadhaar
 		);
 
-		for (int i = 0; i < 5; i++) {
-			mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
+		// 1: wrong DOB with right Aadhaar increments attempts to 1.
+		MvcResult wrongDob = mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM20001",
+					  "dob": "1990-05-11",
+					  "aadhaar": "%s"
+					}
+					""".formatted(recordedAadhaar)))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error").value("Profile not found"))
+			.andReturn();
+		assertThat(wrongDob.getResponse().getContentAsString()).isEqualTo("{\"error\":\"Profile not found\"}");
+		assertThat(profileRepository.findById(unclaimed.getId()).orElseThrow().getClaimAttempts()).isEqualTo(1);
+
+		// 2: right DOB with wrong Aadhaar increments attempts to 2.
+		MvcResult wrongAadhaarResult = mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM20001",
+					  "dob": "1990-05-10",
+					  "aadhaar": "%s"
+					}
+					""".formatted(wrongAadhaar)))
+			.andExpect(status().isNotFound())
+			.andReturn();
+		assertThat(wrongAadhaarResult.getResponse().getContentAsString())
+			.isEqualTo(wrongDob.getResponse().getContentAsString());
+		assertThat(profileRepository.findById(unclaimed.getId()).orElseThrow().getClaimAttempts()).isEqualTo(2);
+
+		// 3: right DOB with omitted Aadhaar when profile has aadhaar_hash increments attempts to 3.
+		MvcResult missingAadhaarResult = mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-CLM20001",
+					  "dob": "1990-05-10"
+					}
+					"""))
+			.andExpect(status().isNotFound())
+			.andReturn();
+		assertThat(missingAadhaarResult.getResponse().getContentAsString())
+			.isEqualTo(wrongDob.getResponse().getContentAsString());
+		assertThat(profileRepository.findById(unclaimed.getId()).orElseThrow().getClaimAttempts()).isEqualTo(3);
+
+		// 4 & 5: two more wrong attempts lock the profile at 5.
+		for (int i = 0; i < 2; i++) {
+			mockMvc.perform(post("/api/profiles/claim")
 					.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
 					.contentType(MediaType.APPLICATION_JSON)
-					.content("{\"dob\":\"1990-05-11\"}"))
+					.content("""
+						{
+						  "mvId": "MV-CLM20001",
+						  "dob": "1990-05-10",
+						  "aadhaar": "123456789012"
+						}
+						"""))
 				.andExpect(status().isNotFound())
 				.andExpect(jsonPath("$.error").value("Profile not found"));
 		}
@@ -617,26 +804,39 @@ class ProfileControllerIntegrationTest {
 		assertThat(locked.getClaimAttempts()).isEqualTo(5);
 		assertThat(locked.getStatus()).isEqualTo(ProfileStatus.UNCLAIMED);
 
-		// Sixth attempt with the right DOB is still rejected with 404.
-		mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
+		// 6th attempt with the right details still fails with identical 404.
+		MvcResult lockedResult = mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1990-05-10\"}"))
+				.content("""
+					{
+					  "mvId": "MV-CLM20001",
+					  "dob": "1990-05-10",
+					  "aadhaar": "%s"
+					}
+					""".formatted(recordedAadhaar)))
 			.andExpect(status().isNotFound())
-			.andExpect(jsonPath("$.error").value("Profile not found"));
+			.andReturn();
+		assertThat(lockedResult.getResponse().getContentAsString())
+			.isEqualTo(wrongDob.getResponse().getContentAsString());
 
 		Profile stillLocked = profileRepository.findById(unclaimed.getId()).orElseThrow();
 		assertThat(stillLocked.getStatus()).isEqualTo(ProfileStatus.UNCLAIMED);
 		assertThat(stillLocked.getClaimAttempts()).isEqualTo(5);
 		assertThat(profileAccessRepository.findByProfile_IdAndStatus(unclaimed.getId(), AccessStatus.ACTIVE)).isEmpty();
+		assertThat(auditLogRepository.findByProfileIdOrderByCreatedAtAsc(unclaimed.getId())).isEmpty();
+		assertThat(output.getAll())
+			.doesNotContain(recordedAadhaar)
+			.doesNotContain(wrongAadhaar);
 	}
 
 	@Test
-	void alreadyClaimedOrWrongMobileProfileCannotBeClaimed() throws Exception {
+	void wrongMobileUnknownMvIdAndActiveProfileReturnIdentical404WithoutCountingAttempts() throws Exception {
 		Account accountA = createAccount("9876543210");
 		Account accountB = createAccount("9876543211");
 		String jwtA = issueAccessToken(accountA);
 		String jwtB = issueAccessToken(accountB);
+		String demoAadhaar = "044455556666";
 
 		Profile unclaimed = insertProfile(
 			"MV-CLM30001",
@@ -644,41 +844,82 @@ class ProfileControllerIntegrationTest {
 			LocalDate.of(1988, 2, 14),
 			Gender.MALE,
 			accountA.getMobile(),
-			ProfileStatus.UNCLAIMED
+			ProfileStatus.UNCLAIMED,
+			demoAadhaar
 		);
 
-		// Wrong account cannot claim and does not burn the owner's claim attempts.
-		mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
+		// Unknown MV-ID returns 404.
+		MvcResult unknownMvIdResult = mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtB)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1988-02-14\"}"))
+				.content("""
+					{
+					  "mvId": "MV-UNKNOWN1",
+					  "dob": "1988-02-14",
+					  "aadhaar": "%s"
+					}
+					""".formatted(demoAadhaar)))
 			.andExpect(status().isNotFound())
-			.andExpect(jsonPath("$.error").value("Profile not found"));
+			.andExpect(jsonPath("$.error").value("Profile not found"))
+			.andReturn();
+		String expectedFailureBody = unknownMvIdResult.getResponse().getContentAsString();
+		assertThat(expectedFailureBody).isEqualTo("{\"error\":\"Profile not found\"}");
+
+		// Different mobile tries 10 times with exact MV-ID, DOB, and Aadhaar: all return identical 404 and 0 attempts counted.
+		for (int i = 0; i < 10; i++) {
+			MvcResult wrongMobileResult = mockMvc.perform(post("/api/profiles/claim")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtB)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{
+						  "mvId": "MV-CLM30001",
+						  "dob": "1988-02-14",
+						  "aadhaar": "%s"
+						}
+						""".formatted(demoAadhaar)))
+				.andExpect(status().isNotFound())
+				.andReturn();
+			assertThat(wrongMobileResult.getResponse().getContentAsString()).isEqualTo(expectedFailureBody);
+		}
 
 		assertThat(profileRepository.findById(unclaimed.getId()).orElseThrow().getClaimAttempts()).isZero();
 
-		// Legitimate owner claims it.
-		mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
+		// Legitimate owner can still claim it cleanly.
+		mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtA)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1988-02-14\"}"))
-			.andExpect(status().isOk());
+				.content("""
+					{
+					  "mvId": "MV-CLM30001",
+					  "dob": "1988-02-14",
+					  "aadhaar": "%s"
+					}
+					""".formatted(demoAadhaar)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"));
 
-		// Another account cannot claim an already-claimed profile, even with the right DOB.
-		mockMvc.perform(post("/api/profiles/" + unclaimed.getId() + "/claim")
-				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtB)
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1988-02-14\"}"))
-			.andExpect(status().isNotFound())
-			.andExpect(jsonPath("$.error").value("Profile not found"));
+		// Already ACTIVE profile cannot be claimed again by another account OR the owner.
+		for (String jwt : new String[]{jwtB, jwtA}) {
+			MvcResult activeResult = mockMvc.perform(post("/api/profiles/claim")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{
+						  "mvId": "MV-CLM30001",
+						  "dob": "1988-02-14",
+						  "aadhaar": "%s"
+						}
+						""".formatted(demoAadhaar)))
+				.andExpect(status().isNotFound())
+				.andReturn();
+			assertThat(activeResult.getResponse().getContentAsString()).isEqualTo(expectedFailureBody);
+		}
 
-		// Unknown profile ID returns the same generic 404.
-		mockMvc.perform(post("/api/profiles/" + UUID.randomUUID() + "/claim")
-				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtB)
-				.contentType(MediaType.APPLICATION_JSON)
-				.content("{\"dob\":\"1988-02-14\"}"))
-			.andExpect(status().isNotFound())
-			.andExpect(jsonPath("$.error").value("Profile not found"));
+		List<ProfileAccess> grants = profileAccessRepository.findByProfile_IdAndStatus(unclaimed.getId(), AccessStatus.ACTIVE);
+		assertThat(grants).hasSize(1);
+		assertThat(grants.get(0).getAccount().getId()).isEqualTo(accountA.getId());
+		assertThat(auditLogRepository.findByProfileIdOrderByCreatedAtAsc(unclaimed.getId())).hasSize(1);
 	}
 
 	private Account createAccount(String mobile) {
@@ -706,6 +947,18 @@ class ProfileControllerIntegrationTest {
 		String contactMobile,
 		ProfileStatus status
 	) {
+		return insertProfile(mvId, fullName, dob, gender, contactMobile, status, null);
+	}
+
+	private Profile insertProfile(
+		String mvId,
+		String fullName,
+		LocalDate dob,
+		Gender gender,
+		String contactMobile,
+		ProfileStatus status,
+		String demoAadhaar
+	) {
 		Profile profile = new Profile();
 		profile.setMvId(mvId);
 		profile.setFullName(fullName);
@@ -713,6 +966,10 @@ class ProfileControllerIntegrationTest {
 		profile.setGender(gender);
 		profile.setContactMobile(contactMobile);
 		profile.setStatus(status);
+		if (demoAadhaar != null) {
+			profile.setAadhaarLast4(demoAadhaar.substring(8));
+			profile.setAadhaarHash(aadhaarHmacService.hash(demoAadhaar));
+		}
 		profile.setClaimAttempts(0);
 		return profileRepository.saveAndFlush(profile);
 	}
