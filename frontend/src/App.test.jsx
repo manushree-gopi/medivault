@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext.jsx';
@@ -34,6 +34,7 @@ function jsonResponse(status, body) {
 
 describe('MediVault routing and protected pages', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -50,7 +51,9 @@ describe('MediVault routing and protected pages', () => {
     },
   );
 
-  it('renders profiles, claimable notice, header switcher, and logs out cleanly', async () => {
+  it('renders profiles, selected profile banner, first-name switcher, and logs out cleanly', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 24));
     setTokens('access-1', 'refresh-1');
     const fetchMock = vi.fn((url) => {
       if (url === '/api/profiles') {
@@ -60,7 +63,7 @@ describe('MediVault routing and protected pages', () => {
               id: 'prof-1',
               mvId: 'MV-2345ABCD',
               fullName: 'Asha Devi',
-              dob: '1985-04-12',
+              dob: '1995-05-10',
               gender: 'FEMALE',
               relation: 'Self',
               status: 'ACTIVE',
@@ -82,16 +85,33 @@ describe('MediVault routing and protected pages', () => {
 
     renderAtRoute('/profiles');
 
-    await waitFor(() => {
-      expect(screen.getByText('Asha Devi')).toBeInTheDocument();
-    });
-    expect(screen.getByText('MV-2345ABCD')).toBeInTheDocument();
-    expect(screen.getByText('XXXX XXXX 1234')).toBeInTheDocument();
-    expect(screen.getByText('OWNER')).toBeInTheDocument();
-    expect(screen.getByText('ACTIVE')).toBeInTheDocument();
+    const banner = await screen.findByRole('region', { name: /selected profile/i });
+    expect(within(banner).getByText('Selected profile')).toBeInTheDocument();
+    expect(within(banner).getByText('Asha Devi')).toBeInTheDocument();
+    expect(within(banner).getByText('Age 31 \u00b7 Female')).toBeInTheDocument();
+    expect(within(banner).getByText('MV-2345ABCD')).toBeInTheDocument();
+
+    const card = screen.getByRole('article', { name: 'Asha Devi' });
+    expect(within(card).getByRole('heading', { name: 'Asha Devi' })).toBeInTheDocument();
+    expect(within(card).getByText('Age 31 \u00b7 Female')).toBeInTheDocument();
+    expect(within(card).getByText('Self')).toBeInTheDocument();
+    expect(within(card).getByText('MV-2345ABCD')).toBeInTheDocument();
+    expect(within(card).getByText('XXXX XXXX 1234')).toBeInTheDocument();
+    expect(within(card).getByText('OWNER')).toBeInTheDocument();
+    expect(within(card).queryByText('ACTIVE')).not.toBeInTheDocument();
+
     expect(screen.getByText(/a hospital created a profile for you/i)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /claim profile/i })).toHaveAttribute('href', '/claim');
-    expect(screen.getByLabelText(/active profile/i)).toHaveValue('prof-1');
+
+    const switcher = screen.getByLabelText(/active profile/i);
+    expect(switcher).toHaveValue('prof-1');
+    expect(within(switcher).getByRole('option', { name: 'Asha (MV-2345ABCD)' })).toBeInTheDocument();
+    expect(switcher.className).toContain('w-full');
+    expect(switcher.className).toContain('min-w-0');
+
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.getItem('medivault_refresh_token')).toBe('refresh-1');
+    expect(window.sessionStorage.length).toBe(1);
 
     fireEvent.click(screen.getByRole('button', { name: /logout/i }));
 
@@ -109,29 +129,43 @@ describe('MediVault routing and protected pages', () => {
     expect(getRefreshToken()).toBeNull();
   });
 
-  it('renders UNCLAIMED status badge when relevant and hides status badge when absent', async () => {
+  it('renders UNCLAIMED status badge only, shows child age in months, updates banner on switch, and hides banner when empty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 24));
     setTokens('access-1', 'refresh-1');
+    let returnEmpty = false;
     const fetchMock = vi.fn((url) => {
       if (url === '/api/profiles') {
         return Promise.resolve(
-          jsonResponse(200, [
-            {
-              id: 'prof-1',
-              mvId: 'MV-1111AAAA',
-              fullName: 'Kiran Rao',
-              status: 'UNCLAIMED',
-              role: 'OWNER',
-              aadhaarMasked: 'XXXX XXXX 4321',
-            },
-            {
-              id: 'prof-2',
-              mvId: 'MV-2222BBBB',
-              fullName: 'Meera Nair',
-              status: null,
-              role: 'VIEWER',
-              aadhaarMasked: null,
-            },
-          ]),
+          jsonResponse(
+            200,
+            returnEmpty
+              ? []
+              : [
+                  {
+                    id: 'prof-1',
+                    mvId: 'MV-1111AAAA',
+                    fullName: 'Kiran Rao',
+                    dob: '1992-08-15',
+                    gender: 'MALE',
+                    relation: null,
+                    status: 'UNCLAIMED',
+                    role: 'OWNER',
+                    aadhaarMasked: 'XXXX XXXX 4321',
+                  },
+                  {
+                    id: 'prof-2',
+                    mvId: 'MV-2222BBBB',
+                    fullName: 'Aarav Rao',
+                    dob: '2025-10-10',
+                    gender: 'MALE',
+                    relation: 'Son',
+                    status: 'ACTIVE',
+                    role: 'GUARDIAN',
+                    aadhaarMasked: null,
+                  },
+                ],
+          ),
         );
       }
       if (url === '/api/profiles/claimable') {
@@ -141,18 +175,35 @@ describe('MediVault routing and protected pages', () => {
     });
     vi.stubGlobal('fetch', fetchMock);
 
-    renderAtRoute('/profiles');
+    const view = renderAtRoute('/profiles');
 
-    await waitFor(() => {
-      expect(screen.getByText('Kiran Rao')).toBeInTheDocument();
-    });
-    expect(screen.getByText('UNCLAIMED')).toBeInTheDocument();
-    expect(screen.getByText('OWNER')).toBeInTheDocument();
-    expect(screen.getByText('XXXX XXXX 4321')).toBeInTheDocument();
-    expect(screen.getByText('Meera Nair')).toBeInTheDocument();
-    expect(screen.getByText('VIEWER')).toBeInTheDocument();
-    expect(screen.getByText('Not added')).toBeInTheDocument();
-    expect(screen.queryByText('ACTIVE')).not.toBeInTheDocument();
+    const banner = await screen.findByRole('region', { name: /selected profile/i });
+    expect(within(banner).getByText('Kiran Rao')).toBeInTheDocument();
+    expect(within(banner).getByText('Age 34 \u00b7 Male')).toBeInTheDocument();
+    expect(within(banner).getByText('MV-1111AAAA')).toBeInTheDocument();
+
+    const kiranCard = screen.getByRole('article', { name: 'Kiran Rao' });
+    expect(within(kiranCard).getByText('UNCLAIMED')).toBeInTheDocument();
+    expect(within(kiranCard).getByText('OWNER')).toBeInTheDocument();
+    expect(within(kiranCard).getByText('XXXX XXXX 4321')).toBeInTheDocument();
+
+    const aaravCard = screen.getByRole('article', { name: 'Aarav Rao' });
+    expect(within(aaravCard).getByText('Age 14 months \u00b7 Male')).toBeInTheDocument();
+    expect(within(aaravCard).getByText('Son')).toBeInTheDocument();
+    expect(within(aaravCard).getByText('GUARDIAN')).toBeInTheDocument();
+    expect(within(aaravCard).getByText('Not added')).toBeInTheDocument();
+    expect(within(aaravCard).queryByText('ACTIVE')).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/active profile/i), { target: { value: 'prof-2' } });
+    expect(within(banner).getByText('Aarav Rao')).toBeInTheDocument();
+    expect(within(banner).getByText('Age 14 months \u00b7 Male')).toBeInTheDocument();
+    expect(within(banner).getByText('MV-2222BBBB')).toBeInTheDocument();
+
+    view.unmount();
+    returnEmpty = true;
+    renderAtRoute('/profiles');
+    expect(await screen.findByText(/no profiles yet/i)).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: /selected profile/i })).not.toBeInTheDocument();
   });
 
   it('rejects non-0 Aadhaar on client and displays server 400 and 409 messages on /profiles/new', async () => {
@@ -222,7 +273,9 @@ describe('MediVault routing and protected pages', () => {
         return Promise.resolve(jsonResponse(200, []));
       }
       if (url === '/api/profiles/claimable') {
-        return Promise.resolve(jsonResponse(200, [{ maskedName: 'R***a' }]));
+        return Promise.resolve(
+          jsonResponse(200, [{ maskedName: 'P*' }, { maskedName: 'R***************' }]),
+        );
       }
       if (url === '/api/profiles/claim' && init?.method === 'POST') {
         claimPayloads.push(JSON.parse(init.body));
@@ -239,7 +292,8 @@ describe('MediVault routing and protected pages', () => {
         screen.getByText(/a hospital created a profile for your mobile number\. enter its mv-id and details below\./i),
       ).toBeInTheDocument();
     });
-    expect(screen.getByText('R***a')).toBeInTheDocument();
+    expect(screen.getByText('P\u2022\u2022\u2022\u2022\u2022')).toBeInTheDocument();
+    expect(screen.getByText('R\u2022\u2022\u2022\u2022\u2022')).toBeInTheDocument();
 
     const mvIdInput = screen.getByLabelText(/mv-id/i);
     fireEvent.change(mvIdInput, { target: { value: 'mv-ab12cd34' } });
@@ -284,14 +338,30 @@ describe('MediVault routing and protected pages', () => {
     );
   });
 
-  it('redirects to /profiles and shows a success notice when claiming succeeds', async () => {
+  it('redirects to /profiles, selects the claimed profile, and shows the first-name welcome notice', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 24));
     setTokens('access-1', 'refresh-1');
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     let claimed = false;
+    const existingProfile = {
+      id: 'prof-1',
+      mvId: 'MV-1111AAAA',
+      fullName: 'Asha Devi',
+      dob: '1985-04-12',
+      gender: 'FEMALE',
+      relation: 'Self',
+      status: 'ACTIVE',
+      role: 'OWNER',
+      aadhaarMasked: 'XXXX XXXX 1234',
+    };
     const claimedProfile = {
       id: 'prof-9',
       mvId: 'MV-AB12CD34',
       fullName: 'Rohan Das',
-      dob: '1990-01-01',
+      dob: '1995-05-10',
       gender: 'MALE',
       relation: null,
       status: 'ACTIVE',
@@ -301,7 +371,9 @@ describe('MediVault routing and protected pages', () => {
 
     const fetchMock = vi.fn((url, init) => {
       if (url === '/api/profiles') {
-        return Promise.resolve(jsonResponse(200, claimed ? [claimedProfile] : []));
+        return Promise.resolve(
+          jsonResponse(200, claimed ? [existingProfile, claimedProfile] : [existingProfile]),
+        );
       }
       if (url === '/api/profiles/claimable') {
         return Promise.resolve(jsonResponse(200, claimed ? [] : [{ maskedName: 'R********' }]));
@@ -317,11 +389,11 @@ describe('MediVault routing and protected pages', () => {
     renderAtRoute('/claim');
 
     await waitFor(() => {
-      expect(screen.getByText('R********')).toBeInTheDocument();
+      expect(screen.getByText('R\u2022\u2022\u2022\u2022\u2022')).toBeInTheDocument();
     });
 
     fireEvent.change(screen.getByLabelText(/mv-id/i), { target: { value: 'mv-ab12cd34' } });
-    fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '1990-01-01' } });
+    fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '1995-05-10' } });
     fireEvent.change(screen.getByLabelText(/aadhaar \(demo\)/i), {
       target: { value: '012345678901' },
     });
@@ -330,11 +402,30 @@ describe('MediVault routing and protected pages', () => {
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
     });
-    expect(screen.getByText(/profile claimed and added to your account\./i)).toBeInTheDocument();
-    expect(screen.getByText('Rohan Das')).toBeInTheDocument();
-    expect(screen.getByText('MV-AB12CD34')).toBeInTheDocument();
-    expect(screen.getByText('ACTIVE')).toBeInTheDocument();
-    expect(screen.getByText('OWNER')).toBeInTheDocument();
-    expect(screen.getByText('XXXX XXXX 8901')).toBeInTheDocument();
+    expect(
+      screen.getByText('Welcome, Rohan! Your profile is now linked to your account.'),
+    ).toBeInTheDocument();
+
+    const switcher = screen.getByLabelText(/active profile/i);
+    expect(switcher).toHaveValue('prof-9');
+    expect(within(switcher).getByRole('option', { name: 'Rohan (MV-AB12CD34)' })).toBeInTheDocument();
+
+    const banner = screen.getByRole('region', { name: /selected profile/i });
+    expect(within(banner).getByText('Rohan Das')).toBeInTheDocument();
+    expect(within(banner).getByText('Age 31 \u00b7 Male')).toBeInTheDocument();
+    expect(within(banner).getByText('MV-AB12CD34')).toBeInTheDocument();
+
+    const rohanCard = screen.getByRole('article', { name: 'Rohan Das' });
+    expect(within(rohanCard).getByText('Age 31 \u00b7 Male')).toBeInTheDocument();
+    expect(within(rohanCard).getByText('MV-AB12CD34')).toBeInTheDocument();
+    expect(within(rohanCard).getByText('OWNER')).toBeInTheDocument();
+    expect(within(rohanCard).getByText('XXXX XXXX 8901')).toBeInTheDocument();
+    expect(within(rohanCard).queryByText('ACTIVE')).not.toBeInTheDocument();
+
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(1);
+    expect(consoleLogSpy).not.toHaveBeenCalled();
+    expect(consoleInfoSpy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).not.toHaveBeenCalled();
   });
 });

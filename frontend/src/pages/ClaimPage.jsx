@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { claimProfile, fetchClaimableProfiles } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
+import { formatClaimableName, formatClaimWelcome } from '../profileUtils.js';
 import { getTodayIsoDate, validateDemoAadhaar } from '../validation.js';
 
 const GENERIC_CLAIM_ERROR = 'We could not verify these details. Check them and try again.';
@@ -80,6 +81,15 @@ export function ClaimPage() {
       }
 
       const claimed = await claimProfile(payload);
+      if (claimed?.id) {
+        queryClient.setQueryData(['profiles'], (existing) => {
+          const list = Array.isArray(existing) ? existing : [];
+          return list.some((profile) => profile.id === claimed.id)
+            ? list
+            : [...list, claimed];
+        });
+        setSelectedProfileId(claimed.id);
+      }
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['profiles'] }),
         queryClient.invalidateQueries({ queryKey: ['claimableProfiles'] }),
@@ -88,7 +98,7 @@ export function ClaimPage() {
         setSelectedProfileId(claimed.id);
       }
       navigate('/profiles', {
-        state: { claimSuccess: 'Profile claimed and added to your account.' },
+        state: { claimSuccess: formatClaimWelcome(claimed?.fullName) },
       });
     } catch {
       // Never disclose which field failed verification.
@@ -129,9 +139,10 @@ export function ClaimPage() {
             A hospital created a profile for your mobile number. Enter its MV-ID and details below.
           </p>
           <ul className="list-disc space-y-1 pl-5 font-medium">
-            {claimable.map((item, index) => (
-              <li key={item.id ?? `${item.maskedName}-${index}`}>{item.maskedName}</li>
-            ))}
+            {claimable.map((item, index) => {
+              const maskedLabel = formatClaimableName(item?.maskedName) || '\u2022\u2022\u2022\u2022\u2022';
+              return <li key={item.id ?? `${maskedLabel}-${index}`}>{maskedLabel}</li>;
+            })}
           </ul>
         </div>
       )}

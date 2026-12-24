@@ -2,15 +2,18 @@ import { Link, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { fetchClaimableProfiles } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
-
-const STATUS_BADGE_STYLES = {
-  UNCLAIMED: 'bg-amber-100 text-amber-800',
-  ACTIVE: 'bg-emerald-50 text-emerald-800',
-};
+import { formatAgeAndGender } from '../profileUtils.js';
 
 export function ProfilesPage() {
   const location = useLocation();
-  const { profiles, isLoading, isError, selectedProfileId, setSelectedProfileId } = useProfiles();
+  const {
+    profiles,
+    isLoading,
+    isError,
+    selectedProfileId,
+    setSelectedProfileId,
+    selectedProfile,
+  } = useProfiles();
   const claimSuccess = location.state?.claimSuccess;
 
   const claimableQuery = useQuery({
@@ -19,6 +22,9 @@ export function ProfilesPage() {
   });
 
   const claimableProfiles = claimableQuery.data ?? [];
+  const selectedAgeAndGender = selectedProfile
+    ? formatAgeAndGender(selectedProfile.dob, selectedProfile.gender)
+    : null;
 
   return (
     <div className="space-y-6">
@@ -65,6 +71,28 @@ export function ProfilesPage() {
         </div>
       )}
 
+      {!isLoading && !isError && selectedProfile && (
+        <section
+          aria-label="Selected profile"
+          className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3"
+        >
+          <p className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+            Selected profile
+          </p>
+          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+            <div>
+              <p className="text-base font-semibold text-slate-900">{selectedProfile.fullName}</p>
+              {selectedAgeAndGender && (
+                <p className="text-sm text-slate-700">{selectedAgeAndGender}</p>
+              )}
+            </div>
+            <span className="font-mono text-xs font-semibold text-teal-900">
+              {selectedProfile.mvId}
+            </span>
+          </div>
+        </section>
+      )}
+
       {!isLoading && !isError && profiles.length === 0 && (
         <div className="rounded-xl border border-dashed border-slate-300 bg-white p-8 text-center">
           <p className="text-sm text-slate-600">No profiles yet. Add your first profile to get started.</p>
@@ -81,10 +109,14 @@ export function ProfilesPage() {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           {profiles.map((profile) => {
             const isSelected = profile.id === selectedProfileId;
-            const statusStyle = STATUS_BADGE_STYLES[profile.status];
+            const isUnclaimed = profile.status === 'UNCLAIMED';
+            const ageAndGender = formatAgeAndGender(profile.dob, profile.gender);
+            const relation = typeof profile.relation === 'string' ? profile.relation.trim() : '';
+
             return (
-              <div
+              <article
                 key={profile.id}
+                aria-label={profile.fullName}
                 className={`rounded-xl border bg-white p-5 shadow-sm transition ${
                   isSelected ? 'border-teal-600 ring-1 ring-teal-600' : 'border-slate-200'
                 }`}
@@ -92,17 +124,18 @@ export function ProfilesPage() {
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <h2 className="text-base font-semibold text-slate-900">{profile.fullName}</h2>
-                    {profile.relation && <p className="text-xs text-slate-500">{profile.relation}</p>}
+                    {ageAndGender && <p className="mt-0.5 text-sm text-slate-600">{ageAndGender}</p>}
+                    {relation && <p className="mt-0.5 text-xs text-slate-500">{relation}</p>}
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5">
-                    {statusStyle && (
-                      <span className={`rounded-full px-2.5 py-0.5 text-xs font-medium ${statusStyle}`}>
-                        {profile.status}
-                      </span>
-                    )}
                     {profile.role && (
                       <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800">
                         {profile.role}
+                      </span>
+                    )}
+                    {isUnclaimed && (
+                      <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800">
+                        UNCLAIMED
                       </span>
                     )}
                   </div>
@@ -119,7 +152,7 @@ export function ProfilesPage() {
                   </div>
                 </dl>
 
-                <div className="mt-4 pt-3 border-t border-slate-100 flex justify-end">
+                <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
                   <button
                     type="button"
                     onClick={() => setSelectedProfileId(profile.id)}
@@ -130,7 +163,7 @@ export function ProfilesPage() {
                     {isSelected ? 'Selected in header' : 'Select profile'}
                   </button>
                 </div>
-              </div>
+              </article>
             );
           })}
         </div>
