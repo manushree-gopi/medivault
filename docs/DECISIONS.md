@@ -17,6 +17,7 @@ A caller without access to a profile receives 404 rather than 403 so profile exi
 
 ## 6. Privacy
 Never log OTPs, tokens, full mobile numbers, or Aadhaar numbers.
+DOCTOR and NURSE can list the hospital's patients (name and MV-ID only, no clinical data); creating patients stays FRONT_DESK and HOSPITAL_ADMIN only.
 
 ## 7. Process
 Use one feature branch per step and do not merge database changes into `main` until the cloud database is set up, because Render deploys `main` automatically. All data is dummy data and the project is a prototype.

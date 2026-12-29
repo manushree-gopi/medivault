@@ -15,12 +15,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.util.EnumSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
  * Service handling hospital-side creation of UNCLAIMED patient profiles and paginated patient listing.
- * Enforces active FRONT_DESK/HOSPITAL_ADMIN access on ACTIVE hospitals, duplicate detection, and audit logging.
+ * Enforces active FRONT_DESK/HOSPITAL_ADMIN access for creation, FRONT_DESK/HOSPITAL_ADMIN/DOCTOR/NURSE
+ * access for listing on ACTIVE hospitals, duplicate detection, and audit logging.
  */
 @Service
 public class HospitalPatientService {
@@ -28,6 +31,16 @@ public class HospitalPatientService {
 	static final int MAX_PAGE_SIZE = 50;
 	private static final String HOSPITAL_NOT_FOUND_MESSAGE = "Hospital not found";
 	private static final String DUPLICATE_PROFILE_MESSAGE = "A matching profile already exists";
+	private static final Set<HospitalRole> CREATE_ALLOWED_ROLES = EnumSet.of(
+		HospitalRole.FRONT_DESK,
+		HospitalRole.HOSPITAL_ADMIN
+	);
+	private static final Set<HospitalRole> LIST_ALLOWED_ROLES = EnumSet.of(
+		HospitalRole.FRONT_DESK,
+		HospitalRole.HOSPITAL_ADMIN,
+		HospitalRole.DOCTOR,
+		HospitalRole.NURSE
+	);
 
 	private final AccountRepository accountRepository;
 	private final HospitalStaffRepository hospitalStaffRepository;
@@ -74,7 +87,7 @@ public class HospitalPatientService {
 	 */
 	@Transactional(readOnly = true)
 	public HospitalPatientPageResponse listPatients(UUID accountId, UUID hospitalId, int page, int size) {
-		requireAuthorizedStaff(accountId, hospitalId);
+		requireAuthorizedStaff(accountId, hospitalId, LIST_ALLOWED_ROLES);
 		if (page < 0) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Page must be 0 or greater");
 		}
@@ -106,7 +119,7 @@ public class HospitalPatientService {
 		UUID hospitalId,
 		CreateHospitalPatientRequest request
 	) {
-		AuthorizedCaller caller = requireAuthorizedStaff(accountId, hospitalId);
+		AuthorizedCaller caller = requireAuthorizedStaff(accountId, hospitalId, CREATE_ALLOWED_ROLES);
 		aadhaarHmacService.validateDemoAadhaar(request.aadhaar());
 
 		String trimmedName = request.fullName().trim();
@@ -168,7 +181,11 @@ public class HospitalPatientService {
 		);
 	}
 
-	private AuthorizedCaller requireAuthorizedStaff(UUID accountId, UUID hospitalId) {
+	private AuthorizedCaller requireAuthorizedStaff(
+		UUID accountId,
+		UUID hospitalId,
+		Set<HospitalRole> allowedRoles
+	) {
 		Account account = accountRepository.findById(accountId)
 			.orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid token"));
 
@@ -176,7 +193,7 @@ public class HospitalPatientService {
 			.findByHospitalIdAndAccountIdAndStatusWithHospital(hospitalId, accountId, HospitalStaffStatus.ACTIVE)
 			.orElseThrow(HospitalPatientService::hospitalNotFound);
 
-		if (staff.getRole() != HospitalRole.FRONT_DESK && staff.getRole() != HospitalRole.HOSPITAL_ADMIN) {
+		if (!allowedRoles.contains(staff.getRole())) {
 			throw hospitalNotFound();
 		}
 		if (staff.getHospital().getStatus() != HospitalStatus.ACTIVE) {
@@ -188,6 +205,7 @@ public class HospitalPatientService {
 	private static HospitalPatientListItemResponse toListItem(HospitalPatientLink link) {
 		Profile profile = link.getProfile();
 		return new HospitalPatientListItemResponse(
+			profile.getId(),
 			profile.getMvId(),
 			profile.getFullName(),
 			profile.getStatus(),
