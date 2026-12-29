@@ -98,7 +98,7 @@ export function Layout({ children }) {
       <main className="mx-auto w-full max-w-4xl flex-1 px-4 py-6">{children}</main>
 
       <footer className="border-t border-slate-200 bg-white py-4 text-center text-xs text-slate-500">
-        Prototype with dummy data. Not medical advice.
+        Demo environment · Fictional data only · Not medical advice
       </footer>
     </div>
   );

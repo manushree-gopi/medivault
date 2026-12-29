@@ -96,4 +96,15 @@ describe('LoginPage', () => {
       expect(screen.getByRole('alert')).toHaveTextContent(/invalid or expired otp/i);
     });
   });
+
+  it('shows the professional disclaimer in the footer on the login page', () => {
+    renderLogin();
+
+    expect(screen.getByRole('heading', { name: /sign in to medivault/i })).toBeInTheDocument();
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent(
+      /^Demo environment · Fictional data only · Not medical advice$/,
+    );
+    expect(footer).toHaveClass('text-center', 'text-xs', 'text-slate-500');
+  });
 });

@@ -428,4 +428,27 @@ describe('MediVault routing and protected pages', () => {
     expect(consoleInfoSpy).not.toHaveBeenCalled();
     expect(consoleWarnSpy).not.toHaveBeenCalled();
   });
+
+  it('shows the professional disclaimer in the footer on an authenticated page (/profiles)', async () => {
+    setTokens('access-1', 'refresh-1');
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    const footer = screen.getByRole('contentinfo');
+    expect(footer).toHaveTextContent(
+      /^Demo environment · Fictional data only · Not medical advice$/,
+    );
+    expect(footer).toHaveClass('text-center', 'text-xs', 'text-slate-500');
+  });
 });
