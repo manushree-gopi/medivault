@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { fetchHospitalPatients } from '../api.js';
 import { StatusBadge } from './StatusBadge.jsx';
@@ -21,8 +22,10 @@ function formatLinkedDate(isoTimestamp) {
   }).format(date);
 }
 
-export function HospitalPatientsTab({ hospitalId, hospitalStatus }) {
+export function HospitalPatientsTab({ hospitalId, hospitalStatus, hospitalRole }) {
+  const navigate = useNavigate();
   const [page, setPage] = useState(0);
+  const canViewVisits = hospitalRole === 'DOCTOR' || hospitalRole === 'NURSE';
 
   useEffect(() => {
     setPage(0);
@@ -83,23 +86,49 @@ export function HospitalPatientsTab({ hospitalId, hospitalStatus }) {
               <th scope="col" className="px-4 py-3">Full name</th>
               <th scope="col" className="px-4 py-3">Status</th>
               <th scope="col" className="px-4 py-3">Linked date</th>
+              {canViewVisits && (
+                <th scope="col" className="px-4 py-3 text-right">
+                  Actions
+                </th>
+              )}
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-100">
-            {patients.map((patient) => (
-              <tr key={patient.mvId}>
-                <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900">
-                  {patient.mvId}
-                </td>
-                <td className="px-4 py-3 font-medium text-slate-900">{patient.fullName}</td>
-                <td className="whitespace-nowrap px-4 py-3">
-                  <StatusBadge status={patient.status} />
-                </td>
-                <td className="whitespace-nowrap px-4 py-3 text-slate-600">
-                  {formatLinkedDate(patient.linkedAt)}
-                </td>
-              </tr>
-            ))}
+            {patients.map((patient) => {
+              const targetProfileId = patient.profileId || patient.id || patient.mvId;
+              return (
+                <tr key={patient.mvId}>
+                  <td className="whitespace-nowrap px-4 py-3 font-mono text-xs font-semibold text-slate-900">
+                    {patient.mvId}
+                  </td>
+                  <td className="px-4 py-3 font-medium text-slate-900">{patient.fullName}</td>
+                  <td className="whitespace-nowrap px-4 py-3">
+                    <StatusBadge status={patient.status} />
+                  </td>
+                  <td className="whitespace-nowrap px-4 py-3 text-slate-600">
+                    {formatLinkedDate(patient.linkedAt)}
+                  </td>
+                  {canViewVisits && (
+                    <td className="whitespace-nowrap px-4 py-3 text-right">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          navigate(`/hospitals/${hospitalId}/patients/${targetProfileId}`, {
+                            state: {
+                              fullName: patient.fullName,
+                              mvId: patient.mvId,
+                            },
+                          })
+                        }
+                        className="rounded-lg border border-teal-700 bg-white px-3 py-1 text-xs font-medium text-teal-800 hover:bg-teal-50"
+                      >
+                        Visits
+                      </button>
+                    </td>
+                  )}
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>

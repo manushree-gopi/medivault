@@ -117,7 +117,11 @@ export function HospitalDetailPage() {
 
       <div role="tabpanel">
         {activeTab === 'patients' && (
-          <HospitalPatientsTab hospitalId={hospital.id} hospitalStatus={hospital.status} />
+          <HospitalPatientsTab
+            hospitalId={hospital.id}
+            hospitalStatus={hospital.status}
+            hospitalRole={hospital.role}
+          />
         )}
         {activeTab === 'add-patient' && canAddPatient && (
           <HospitalAddPatientTab hospitalId={hospital.id} />
