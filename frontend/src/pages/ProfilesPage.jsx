@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchClaimableProfiles } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
 import { formatAgeAndGender } from '../profileUtils.js';
+import { ProfileVisitsTimeline } from '../components/ProfileVisitsTimeline.jsx';
 
 export function ProfilesPage() {
   const location = useLocation();
@@ -72,25 +73,29 @@ export function ProfilesPage() {
       )}
 
       {!isLoading && !isError && selectedProfile && (
-        <section
-          aria-label="Selected profile"
-          className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3"
-        >
-          <p className="text-xs font-semibold uppercase tracking-wide text-teal-800">
-            Selected profile
-          </p>
-          <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-            <div>
-              <p className="text-base font-semibold text-slate-900">{selectedProfile.fullName}</p>
-              {selectedAgeAndGender && (
-                <p className="text-sm text-slate-700">{selectedAgeAndGender}</p>
-              )}
+        <>
+          <section
+            aria-label="Selected profile"
+            className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-3"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-teal-800">
+              Selected profile
+            </p>
+            <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+              <div>
+                <p className="text-base font-semibold text-slate-900">{selectedProfile.fullName}</p>
+                {selectedAgeAndGender && (
+                  <p className="text-sm text-slate-700">{selectedAgeAndGender}</p>
+                )}
+              </div>
+              <span className="font-mono text-xs font-semibold text-teal-900">
+                {selectedProfile.mvId}
+              </span>
             </div>
-            <span className="font-mono text-xs font-semibold text-teal-900">
-              {selectedProfile.mvId}
-            </span>
-          </div>
-        </section>
+          </section>
+
+          <ProfileVisitsTimeline profileId={selectedProfile.id} />
+        </>
       )}
 
       {!isLoading && !isError && profiles.length === 0 && (

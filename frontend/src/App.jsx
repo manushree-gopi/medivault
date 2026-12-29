@@ -7,6 +7,7 @@ import { NewProfilePage } from './pages/NewProfilePage.jsx';
 import { ClaimPage } from './pages/ClaimPage.jsx';
 import { HospitalsPage } from './pages/HospitalsPage.jsx';
 import { HospitalDetailPage } from './pages/HospitalDetailPage.jsx';
+import { HospitalPatientVisitsPage } from './pages/HospitalPatientVisitsPage.jsx';
 import { AdminHospitalsPage } from './pages/AdminHospitalsPage.jsx';
 
 export default function App() {
@@ -51,6 +52,14 @@ export default function App() {
           element={
             <ProtectedRoute>
               <HospitalDetailPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/hospitals/:id/patients/:profileId"
+          element={
+            <ProtectedRoute>
+              <HospitalPatientVisitsPage />
             </ProtectedRoute>
           }
         />

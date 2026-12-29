@@ -1,0 +1,975 @@
+package com.medivault.backend.visit;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.medivault.backend.access.AccessRole;
+import com.medivault.backend.access.AccessStatus;
+import com.medivault.backend.access.ProfileAccess;
+import com.medivault.backend.access.ProfileAccessRepository;
+import com.medivault.backend.account.Account;
+import com.medivault.backend.account.AccountRepository;
+import com.medivault.backend.audit.AuditLog;
+import com.medivault.backend.audit.AuditLogRepository;
+import com.medivault.backend.audit.AuditService;
+import com.medivault.backend.hospital.AddHospitalStaffRequest;
+import com.medivault.backend.hospital.Hospital;
+import com.medivault.backend.hospital.HospitalPatientLink;
+import com.medivault.backend.hospital.HospitalPatientLinkRepository;
+import com.medivault.backend.hospital.HospitalPatientLinkStatus;
+import com.medivault.backend.hospital.HospitalRepository;
+import com.medivault.backend.hospital.HospitalRole;
+import com.medivault.backend.hospital.HospitalStaff;
+import com.medivault.backend.hospital.HospitalStaffRepository;
+import com.medivault.backend.hospital.HospitalStaffStatus;
+import com.medivault.backend.hospital.RegisterHospitalRequest;
+import com.medivault.backend.profile.Gender;
+import com.medivault.backend.profile.Profile;
+import com.medivault.backend.profile.ProfileRepository;
+import com.medivault.backend.profile.ProfileStatus;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.security.oauth2.jose.jws.MacAlgorithm;
+import org.springframework.security.oauth2.jwt.JwsHeader;
+import org.springframework.security.oauth2.jwt.JwtClaimsSet;
+import org.springframework.security.oauth2.jwt.JwtEncoder;
+import org.springframework.security.oauth2.jwt.JwtEncoderParameters;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.utility.DockerImageName;
+
+import java.time.Duration;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TimeZone;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.put;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * End-to-end MockMvc and Testcontainers tests for Module C visits and prescriptions APIs.
+ */
+@Testcontainers
+@SpringBootTest
+@AutoConfigureMockMvc
+@ExtendWith(OutputCaptureExtension.class)
+class VisitControllerIntegrationTest {
+
+	private static final String SUPER_ADMIN_MOBILE = "9999999991";
+	private static final TimeZone ORIGINAL_TIME_ZONE = TimeZone.getDefault();
+
+	static {
+		// Windows JVM on IST reports legacy "Asia/Calcutta", which Postgres 17 rejects in pgjdbc startup.
+		if ("Asia/Calcutta".equals(ORIGINAL_TIME_ZONE.getID())) {
+			TimeZone.setDefault(TimeZone.getTimeZone("Asia/Kolkata"));
+		}
+	}
+
+	@Container
+	static PostgreSQLContainer<?> postgres = new PostgreSQLContainer<>(
+		DockerImageName.parse("pgvector/pgvector:1.0.0-pg17")
+			.asCompatibleSubstituteFor("postgres")
+	);
+
+	@Autowired
+	private MockMvc mockMvc;
+
+	@Autowired
+	private ObjectMapper objectMapper;
+
+	@Autowired
+	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private AccountRepository accountRepository;
+
+	@Autowired
+	private HospitalRepository hospitalRepository;
+
+	@Autowired
+	private HospitalStaffRepository hospitalStaffRepository;
+
+	@Autowired
+	private ProfileRepository profileRepository;
+
+	@Autowired
+	private ProfileAccessRepository profileAccessRepository;
+
+	@Autowired
+	private HospitalPatientLinkRepository hospitalPatientLinkRepository;
+
+	@Autowired
+	private VisitRepository visitRepository;
+
+	@Autowired
+	private PrescriptionItemRepository prescriptionItemRepository;
+
+	@Autowired
+	private AuditLogRepository auditLogRepository;
+
+	@Autowired
+	private JwtEncoder jwtEncoder;
+
+	@Autowired
+	@Qualifier("requestMappingHandlerMapping")
+	private RequestMappingHandlerMapping handlerMapping;
+
+	@AfterAll
+	static void restoreTimeZone() {
+		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
+	}
+
+	@DynamicPropertySource
+	static void configureProperties(DynamicPropertyRegistry registry) {
+		registry.add("spring.datasource.url", postgres::getJdbcUrl);
+		registry.add("spring.datasource.username", postgres::getUsername);
+		registry.add("spring.datasource.password", postgres::getPassword);
+		registry.add("OTP_HMAC_SECRET", () -> "test-otp-hmac-secret-do-not-use-in-prod");
+		registry.add("AADHAAR_HMAC_SECRET", () -> "test-aadhaar-hmac-secret-do-not-use-in-prod");
+		registry.add("JWT_SECRET", () -> "test-jwt-secret-at-least-32-bytes-long");
+		registry.add("SUPER_ADMIN_MOBILES", () -> SUPER_ADMIN_MOBILE);
+	}
+
+	@BeforeEach
+	void cleanTables() {
+		jdbcTemplate.execute(
+			"TRUNCATE TABLE prescription_items, visits, refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
+		);
+	}
+
+	@Test
+	void noJwtGives401() throws Exception {
+		UUID hospitalId = UUID.randomUUID();
+		UUID profileId = UUID.randomUUID();
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Headache",
+					  "diagnosis": "Tension headache",
+					  "prescriptions": []
+					}
+					""".formatted(LocalDate.now())))
+			.andExpect(status().isUnauthorized());
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits"))
+			.andExpect(status().isUnauthorized());
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits"))
+			.andExpect(status().isUnauthorized());
+	}
+
+	@Test
+	void doctorCreatesVisitWithPrescriptionsAndAuditRowWithoutLoggingPhi(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account doctor = createAccount("9876543211");
+		Account frontDesk = createAccount("9876543212");
+		Account patient = createAccount("9123456789");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String doctorJwt = issueAccessToken(doctor);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Apollo Demo Clinic", "REG-V1");
+		addStaff(adminJwt, hospitalId, doctor.getMobile(), "Dr. Meera Iyer", HospitalRole.DOCTOR);
+		addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+
+		UUID unclaimedProfileId = createHospitalPatient(frontDeskJwt, hospitalId, "Asha Rao", "1985-08-20", patient.getMobile());
+		LocalDate today = LocalDate.now();
+
+		String complaint = "Persistent high fever and chills";
+		String diagnosis = "Acute viral syndrome";
+		String advice = "Drink fluids and rest for 3 days";
+		String med1 = "Paracetamol";
+		String med2 = "Cetirizine";
+
+		MvcResult createResult = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + unclaimedProfileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "  %s  ",
+					  "diagnosis": "  %s  ",
+					  "advice": "  %s  ",
+					  "vitals": {
+					    "bpSystolic": 118,
+					    "bpDiastolic": 76,
+					    "pulse": 84,
+					    "temperatureC": 38.4,
+					    "weightKg": 62.5,
+					    "spo2": 98
+					  },
+					  "prescriptions": [
+					    {
+					      "medicineName": "%s",
+					      "strength": "650mg",
+					      "morning": 1,
+					      "afternoon": 0.5,
+					      "night": 1,
+					      "foodRelation": "AFTER_FOOD",
+					      "durationDays": 5,
+					      "notes": "Take if fever > 38C"
+					    },
+					    {
+					      "medicineName": "%s",
+					      "durationDays": 3
+					    }
+					  ]
+					}
+					""".formatted(today, complaint, diagnosis, advice, med1, med2)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.id").isNotEmpty())
+			.andExpect(jsonPath("$.hospitalId").value(hospitalId.toString()))
+			.andExpect(jsonPath("$.hospitalName").value("Apollo Demo Clinic"))
+			.andExpect(jsonPath("$.profileId").value(unclaimedProfileId.toString()))
+			.andExpect(jsonPath("$.doctorName").value("Dr. Meera Iyer"))
+			.andExpect(jsonPath("$.visitDate").value(today.toString()))
+			.andExpect(jsonPath("$.chiefComplaint").value(complaint))
+			.andExpect(jsonPath("$.diagnosis").value(diagnosis))
+			.andExpect(jsonPath("$.advice").value(advice))
+			.andExpect(jsonPath("$.vitals.bpSystolic").value(118))
+			.andExpect(jsonPath("$.vitals.bpDiastolic").value(76))
+			.andExpect(jsonPath("$.vitals.pulse").value(84))
+			.andExpect(jsonPath("$.vitals.temperatureC").value(38.4))
+			.andExpect(jsonPath("$.vitals.weightKg").value(62.5))
+			.andExpect(jsonPath("$.vitals.spo2").value(98))
+			.andExpect(jsonPath("$.prescriptions", hasSize(2)))
+			.andExpect(jsonPath("$.prescriptions[0].medicineName").value(med1))
+			.andExpect(jsonPath("$.prescriptions[0].strength").value("650mg"))
+			.andExpect(jsonPath("$.prescriptions[0].morning").value(1))
+			.andExpect(jsonPath("$.prescriptions[0].afternoon").value(0.5))
+			.andExpect(jsonPath("$.prescriptions[0].night").value(1))
+			.andExpect(jsonPath("$.prescriptions[0].foodRelation").value("AFTER_FOOD"))
+			.andExpect(jsonPath("$.prescriptions[0].durationDays").value(5))
+			.andExpect(jsonPath("$.prescriptions[0].notes").value("Take if fever > 38C"))
+			.andExpect(jsonPath("$.prescriptions[1].medicineName").value(med2))
+			.andExpect(jsonPath("$.prescriptions[1].morning").value(0))
+			.andExpect(jsonPath("$.prescriptions[1].afternoon").value(0))
+			.andExpect(jsonPath("$.prescriptions[1].night").value(0))
+			.andExpect(jsonPath("$.prescriptions[1].foodRelation").value("ANY"))
+			.andExpect(jsonPath("$.prescriptions[1].durationDays").value(3))
+			.andExpect(jsonPath("$.source").value("HOSPITAL_VERIFIED"))
+			.andExpect(jsonPath("$.createdAt").isNotEmpty())
+			.andReturn();
+
+		UUID visitId = UUID.fromString(objectMapper.readTree(createResult.getResponse().getContentAsString()).get("id").asText());
+		assertThat(visitRepository.findById(visitId)).isPresent();
+		assertThat(prescriptionItemRepository.findByVisit_IdIn(List.of(visitId))).hasSize(2);
+
+		// Also allowed with empty prescriptions and omitted vitals/advice on an ACTIVE profile.
+		Profile claimedProfile = profileRepository.findById(unclaimedProfileId).orElseThrow();
+		claimedProfile.setStatus(ProfileStatus.ACTIVE);
+		profileRepository.saveAndFlush(claimedProfile);
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + unclaimedProfileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Follow up check",
+					  "diagnosis": "Recovering well",
+					  "prescriptions": []
+					}
+					""".formatted(today)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.advice").value(nullValue()))
+			.andExpect(jsonPath("$.vitals.bpSystolic").value(nullValue()))
+			.andExpect(jsonPath("$.prescriptions", hasSize(0)));
+
+		List<AuditLog> visitAudits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(unclaimedProfileId).stream()
+			.filter(a -> AuditService.VISIT_CREATED.equals(a.getAction()))
+			.toList();
+		assertThat(visitAudits).hasSize(2);
+		for (AuditLog audit : visitAudits) {
+			assertThat(audit.getActorAccount().getId()).isEqualTo(doctor.getId());
+			assertThat(audit.getHospitalId()).isEqualTo(hospitalId);
+			assertThat(audit.getProfileId()).isEqualTo(unclaimedProfileId);
+		}
+
+		// Audit rows hold IDs and action only.
+		List<Map<String, Object>> auditRows = jdbcTemplate.queryForList("SELECT * FROM audit_logs");
+		for (Map<String, Object> row : auditRows) {
+			for (Object value : row.values()) {
+				if (value != null) {
+					assertThat(value.toString())
+						.doesNotContain(complaint, diagnosis, advice, med1, med2, "Asha", "Meera", "Apollo", patient.getMobile());
+				}
+			}
+		}
+
+		// Logs never contain complaints, diagnoses, medicine names, names, or mobiles.
+		assertThat(output.getAll())
+			.doesNotContain(complaint, diagnosis, advice, med1, med2, "Asha Rao", "Dr. Meera Iyer", "Apollo Demo Clinic", patient.getMobile());
+	}
+
+	@Test
+	void unauthorizedRolesOtherHospitalPendingHospitalAndUnlinkedProfileGet404OnCreate() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account doctorA = createAccount("9876543211");
+		Account nurseA = createAccount("9876543212");
+		Account frontDeskA = createAccount("9876543213");
+		Account labTechA = createAccount("9876543214");
+		Account removedDoctorA = createAccount("9876543215");
+		Account doctorB = createAccount("9876543216");
+		Account adminB = createAccount("9876543217");
+		Account pendingDoctor = createAccount("9876543218");
+		Account pendingAdmin = createAccount("9876543219");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String nurseAJwt = issueAccessToken(nurseA);
+		String frontDeskAJwt = issueAccessToken(frontDeskA);
+		String labTechAJwt = issueAccessToken(labTechA);
+		String removedDoctorAJwt = issueAccessToken(removedDoctorA);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String adminBJwt = issueAccessToken(adminB);
+		String pendingDoctorJwt = issueAccessToken(pendingDoctor);
+		String pendingAdminJwt = issueAccessToken(pendingAdmin);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-B");
+		UUID pendingHospitalId = registerHospital(pendingAdminJwt, "Pending Hospital", "REG-P");
+
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr A", HospitalRole.DOCTOR);
+		addStaff(adminAJwt, hospitalAId, nurseA.getMobile(), "Nurse A", HospitalRole.NURSE);
+		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Desk A", HospitalRole.FRONT_DESK);
+		addStaff(adminAJwt, hospitalAId, labTechA.getMobile(), "Lab A", HospitalRole.LAB_TECH);
+		HospitalStaff removedDoctorStaff = addStaff(adminAJwt, hospitalAId, removedDoctorA.getMobile(), "Removed Doc", HospitalRole.DOCTOR);
+		removedDoctorStaff.setStatus(HospitalStaffStatus.REMOVED);
+		removedDoctorStaff.setRemovedAt(Instant.now());
+		hospitalStaffRepository.saveAndFlush(removedDoctorStaff);
+
+		addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr B", HospitalRole.DOCTOR);
+
+		// Add doctor directly to PENDING hospital.
+		Hospital pendingHospital = hospitalRepository.findById(pendingHospitalId).orElseThrow();
+		HospitalStaff pendingDoctorStaff = new HospitalStaff();
+		pendingDoctorStaff.setHospital(pendingHospital);
+		pendingDoctorStaff.setAccount(pendingDoctor);
+		pendingDoctorStaff.setFullName("Pending Dr");
+		pendingDoctorStaff.setRole(HospitalRole.DOCTOR);
+		hospitalStaffRepository.saveAndFlush(pendingDoctorStaff);
+
+		UUID profileAId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient A", "1990-01-01", "9100000001");
+		UUID profileBId = createHospitalPatient(adminBJwt, hospitalBId, "Patient B", "1990-01-02", "9100000002");
+
+		// Also create an UNLINKED link in Hospital A.
+		UUID unlinkedProfileId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Unlinked Patient", "1990-01-03", "9100000003");
+		HospitalPatientLink linkToUnlink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(hospitalAId, unlinkedProfileId, HospitalPatientLinkStatus.ACTIVE)
+			.orElseThrow();
+		linkToUnlink.setStatus(HospitalPatientLinkStatus.UNLINKED);
+		linkToUnlink.setUnlinkedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(linkToUnlink);
+
+		// Link a patient directly to the PENDING hospital to isolate the hospital status check.
+		HospitalPatientLink pendingLink = new HospitalPatientLink();
+		pendingLink.setHospital(pendingHospital);
+		pendingLink.setProfile(profileRepository.findById(profileBId).orElseThrow());
+		pendingLink.setLinkedByStaff(pendingDoctorStaff);
+		hospitalPatientLinkRepository.saveAndFlush(pendingLink);
+
+		String body = """
+			{
+			  "visitDate": "%s",
+			  "chiefComplaint": "Cough",
+			  "diagnosis": "Bronchitis",
+			  "prescriptions": []
+			}
+			""".formatted(LocalDate.now());
+
+		// Nurse, front desk, hospital admin, lab tech, removed doctor, and doctor of Hospital B all get 404 (never 403).
+		for (String jwt : new String[]{nurseAJwt, frontDeskAJwt, adminAJwt, labTechAJwt, removedDoctorAJwt, doctorBJwt}) {
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients/" + profileAId + "/visits")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(body))
+				.andExpect(status().isNotFound());
+		}
+
+		// PENDING hospital cannot create (404).
+		mockMvc.perform(post("/api/hospitals/" + pendingHospitalId + "/patients/" + profileBId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + pendingDoctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(body))
+			.andExpect(status().isNotFound());
+
+		// Unlinked / wrong-hospital / non-existent profile gives 404 even for active doctor of Hospital A.
+		for (UUID badProfileId : new UUID[]{profileBId, unlinkedProfileId, UUID.randomUUID()}) {
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients/" + badProfileId + "/visits")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorAJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(body))
+				.andExpect(status().isNotFound());
+		}
+
+		assertThat(visitRepository.count()).isZero();
+	}
+
+	@Test
+	void validationRejectsFutureDateOutOfRangeVitalsAndMoreThan20Prescriptions(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account doctor = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminJwt = issueAccessToken(admin);
+		String doctorJwt = issueAccessToken(doctor);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Care Hospital", "REG-VAL");
+		addStaff(adminJwt, hospitalId, doctor.getMobile(), "Dr. Vikram", HospitalRole.DOCTOR);
+		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Patient Val", "1991-02-02", "9111111111");
+
+		LocalDate today = LocalDate.now();
+		LocalDate tomorrow = today.plusDays(1);
+		String url = "/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits";
+
+		// Future visit date rejected with generic 400.
+		mockMvc.perform(post(url)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "SecretComplaint",
+					  "diagnosis": "SecretDiagnosis",
+					  "prescriptions": []
+					}
+					""".formatted(tomorrow)))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Invalid request"));
+
+		// Out-of-range vitals rejected with generic 400.
+		List<String> badVitals = List.of(
+			"{\"bpSystolic\": 49}",
+			"{\"bpSystolic\": 261}",
+			"{\"bpDiastolic\": 29}",
+			"{\"bpDiastolic\": 161}",
+			"{\"pulse\": 19}",
+			"{\"pulse\": 251}",
+			"{\"temperatureC\": 29.9}",
+			"{\"temperatureC\": 45.1}",
+			"{\"weightKg\": 0.9}",
+			"{\"weightKg\": 400.1}",
+			"{\"spo2\": 49}",
+			"{\"spo2\": 101}"
+		);
+		for (String vitalJson : badVitals) {
+			mockMvc.perform(post(url)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{
+						  "visitDate": "%s",
+						  "chiefComplaint": "SecretComplaint",
+						  "diagnosis": "SecretDiagnosis",
+						  "vitals": %s,
+						  "prescriptions": []
+						}
+						""".formatted(today, vitalJson)))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.error").value("Invalid request"));
+		}
+
+		// More than 20 prescription items rejected; exactly 20 succeeds.
+		List<String> twentyOneItems = new ArrayList<>();
+		for (int i = 1; i <= 21; i++) {
+			twentyOneItems.add("""
+				{
+				  "medicineName": "SecretMed-%d",
+				  "durationDays": 3
+				}
+				""".formatted(i));
+		}
+		mockMvc.perform(post(url)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "SecretComplaint",
+					  "diagnosis": "SecretDiagnosis",
+					  "prescriptions": [%s]
+					}
+					""".formatted(today, String.join(",", twentyOneItems))))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Invalid request"));
+
+		// Invalid prescription field values rejected.
+		mockMvc.perform(post(url)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "SecretComplaint",
+					  "diagnosis": "SecretDiagnosis",
+					  "prescriptions": [
+					    {
+					      "medicineName": "SecretMed",
+					      "morning": 4.5,
+					      "durationDays": 3
+					    }
+					  ]
+					}
+					""".formatted(today)))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Invalid request"));
+
+		mockMvc.perform(post(url)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "SecretComplaint",
+					  "diagnosis": "SecretDiagnosis",
+					  "prescriptions": [
+					    {
+					      "medicineName": "SecretMed",
+					      "durationDays": 366
+					    }
+					  ]
+					}
+					""".formatted(today)))
+			.andExpect(status().isBadRequest())
+			.andExpect(jsonPath("$.error").value("Invalid request"));
+
+		assertThat(visitRepository.count()).isZero();
+
+		// Exactly 20 prescription items succeeds.
+		mockMvc.perform(post(url)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Multiple meds",
+					  "diagnosis": "Complex case",
+					  "prescriptions": [%s]
+					}
+					""".formatted(today, String.join(",", twentyOneItems.subList(0, 20)))))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.prescriptions", hasSize(20)));
+
+		assertThat(output.getAll())
+			.doesNotContain("SecretComplaint", "SecretDiagnosis", "SecretMed", "Multiple meds", "Complex case");
+	}
+
+	@Test
+	void hospitalListAllowsDoctorAndNurseShowsOnlyThisHospitalAndAudits() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account doctorA = createAccount("9876543211");
+		Account nurseA = createAccount("9876543212");
+		Account frontDeskA = createAccount("9876543213");
+		Account adminB = createAccount("9876543214");
+		Account doctorB = createAccount("9876543215");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String nurseAJwt = issueAccessToken(nurseA);
+		String frontDeskAJwt = issueAccessToken(frontDeskA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-HA");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-HB");
+
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr A", HospitalRole.DOCTOR);
+		addStaff(adminAJwt, hospitalAId, nurseA.getMobile(), "Nurse A", HospitalRole.NURSE);
+		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Desk A", HospitalRole.FRONT_DESK);
+		HospitalStaff doctorBStaff = addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr B", HospitalRole.DOCTOR);
+
+		UUID profileId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Shared Patient", "1989-07-12", "9222222222");
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+
+		// Link the same profile to Hospital B as well.
+		Hospital hospitalB = hospitalRepository.findById(hospitalBId).orElseThrow();
+		HospitalPatientLink linkB = new HospitalPatientLink();
+		linkB.setHospital(hospitalB);
+		linkB.setProfile(profile);
+		linkB.setLinkedByStaff(doctorBStaff);
+		hospitalPatientLinkRepository.saveAndFlush(linkB);
+
+		LocalDate today = LocalDate.now();
+		LocalDate twoDaysAgo = today.minusDays(2);
+		LocalDate yesterday = today.minusDays(1);
+
+		createVisit(doctorAJwt, hospitalAId, profileId, twoDaysAgo, "A Old", "Diag A1");
+		createVisit(doctorAJwt, hospitalAId, profileId, today, "A Newest", "Diag A2");
+		createVisit(doctorBJwt, hospitalBId, profileId, yesterday, "B Only", "Diag B1");
+
+		// DOCTOR and NURSE can list Hospital A visits, newest first, and never see Hospital B visits.
+		for (String allowedJwt : new String[]{doctorAJwt, nurseAJwt}) {
+			MvcResult res = mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients/" + profileId + "/visits?page=0&size=20")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + allowedJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(2)))
+				.andExpect(jsonPath("$.totalElements").value(2))
+				.andExpect(jsonPath("$.content[0].chiefComplaint").value("A Newest"))
+				.andExpect(jsonPath("$.content[1].chiefComplaint").value("A Old"))
+				.andExpect(jsonPath("$.content[0].hospitalName").value("Hospital A"))
+				.andReturn();
+			assertThat(res.getResponse().getContentAsString()).doesNotContain("B Only", "Hospital B");
+		}
+
+		// FRONT_DESK and HOSPITAL_ADMIN get 404 on list.
+		for (String deniedJwt : new String[]{frontDeskAJwt, adminAJwt, doctorBJwt}) {
+			mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients/" + profileId + "/visits")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + deniedJwt))
+				.andExpect(status().isNotFound());
+		}
+
+		// Paging bounds: max 20.
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients/" + profileId + "/visits?size=21")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorAJwt))
+			.andExpect(status().isBadRequest());
+		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients/" + profileId + "/visits?page=-1")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorAJwt))
+			.andExpect(status().isBadRequest());
+
+		List<AuditLog> hospitalViewAudits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(profileId).stream()
+			.filter(a -> AuditService.VISIT_LIST_VIEWED_BY_HOSPITAL.equals(a.getAction()))
+			.toList();
+		assertThat(hospitalViewAudits).hasSize(2);
+		assertThat(hospitalViewAudits)
+			.extracting(a -> a.getActorAccount().getId())
+			.containsExactly(doctorA.getId(), nurseA.getId());
+	}
+
+	@Test
+	void patientSeesVisitsAcrossTwoHospitalsIncludingPreClaimVisitsAndUnrelatedGets404() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account doctorA = createAccount("9876543211");
+		Account adminB = createAccount("9876543212");
+		Account doctorB = createAccount("9876543213");
+		Account patientAccount = createAccount("9333333331");
+		Account familyViewer = createAccount("9333333332");
+		Account unrelatedAccount = createAccount("9333333333");
+		Account revokedAccount = createAccount("9333333334");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String patientJwt = issueAccessToken(patientAccount);
+		String familyViewerJwt = issueAccessToken(familyViewer);
+		String unrelatedJwt = issueAccessToken(unrelatedAccount);
+		String revokedJwt = issueAccessToken(revokedAccount);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital One", "REG-1");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital Two", "REG-2");
+
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr. Asha", HospitalRole.DOCTOR);
+		HospitalStaff doctorBStaff = addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. Bose", HospitalRole.DOCTOR);
+
+		// Hospital A creates an UNCLAIMED profile and records a visit BEFORE the patient claims it.
+		UUID profileId = createHospitalPatient(adminAJwt, hospitalAId, "Rohan Verma", "1992-05-05", patientAccount.getMobile());
+		LocalDate twoDaysAgo = LocalDate.now().minusDays(2);
+		LocalDate yesterday = LocalDate.now().minusDays(1);
+		LocalDate today = LocalDate.now();
+
+		createVisit(doctorAJwt, hospitalAId, profileId, twoDaysAgo, "Knee pain", "Mild sprain");
+
+		// Before claiming, patient cannot read profile visits (404).
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isNotFound());
+
+		// Patient claims the profile via MV-ID + DOB.
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1992-05-05"
+					}
+					""".formatted(profile.getMvId())))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("ACTIVE"));
+
+		// Link the claimed profile to Hospital B and create visits from Hospital B and Hospital A.
+		Hospital hospitalB = hospitalRepository.findById(hospitalBId).orElseThrow();
+		HospitalPatientLink linkB = new HospitalPatientLink();
+		linkB.setHospital(hospitalB);
+		linkB.setProfile(profile);
+		linkB.setLinkedByStaff(doctorBStaff);
+		hospitalPatientLinkRepository.saveAndFlush(linkB);
+
+		createVisit(doctorBJwt, hospitalBId, profileId, yesterday, "Sore throat", "Pharyngitis");
+		createVisit(doctorAJwt, hospitalAId, profileId, today, "Follow up knee", "Improved");
+
+		// Patient sees visits from both hospitals, newest first, including the pre-claim visit.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits?page=0&size=2")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(2)))
+			.andExpect(jsonPath("$.totalElements").value(3))
+			.andExpect(jsonPath("$.totalPages").value(2))
+			.andExpect(jsonPath("$.content[0].hospitalName").value("Hospital One"))
+			.andExpect(jsonPath("$.content[0].doctorName").value("Dr. Asha"))
+			.andExpect(jsonPath("$.content[0].visitDate").value(today.toString()))
+			.andExpect(jsonPath("$.content[0].chiefComplaint").value("Follow up knee"))
+			.andExpect(jsonPath("$.content[0].source").value("HOSPITAL_VERIFIED"))
+			.andExpect(jsonPath("$.content[1].hospitalName").value("Hospital Two"))
+			.andExpect(jsonPath("$.content[1].doctorName").value("Dr. Bose"))
+			.andExpect(jsonPath("$.content[1].visitDate").value(yesterday.toString()))
+			.andExpect(jsonPath("$.content[1].chiefComplaint").value("Sore throat"))
+			.andExpect(jsonPath("$.content[1].source").value("HOSPITAL_VERIFIED"));
+
+		// Page 1 shows the oldest pre-claim visit from Hospital One.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits?page=1&size=2")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].hospitalName").value("Hospital One"))
+			.andExpect(jsonPath("$.content[0].visitDate").value(twoDaysAgo.toString()))
+			.andExpect(jsonPath("$.content[0].chiefComplaint").value("Knee pain"))
+			.andExpect(jsonPath("$.content[0].source").value("HOSPITAL_VERIFIED"));
+
+		// Any ACTIVE profile_access role (e.g. VIEWER) can read; REVOKED and unrelated get 404.
+		ProfileAccess viewerAccess = new ProfileAccess();
+		viewerAccess.setProfile(profile);
+		viewerAccess.setAccount(familyViewer);
+		viewerAccess.setRole(AccessRole.VIEWER);
+		viewerAccess.setStatus(AccessStatus.ACTIVE);
+		viewerAccess.setGrantedByAccount(patientAccount);
+		profileAccessRepository.saveAndFlush(viewerAccess);
+
+		ProfileAccess revokedAccess = new ProfileAccess();
+		revokedAccess.setProfile(profile);
+		revokedAccess.setAccount(revokedAccount);
+		revokedAccess.setRole(AccessRole.FAMILY);
+		revokedAccess.setStatus(AccessStatus.REVOKED);
+		revokedAccess.setRevokedAt(Instant.now());
+		revokedAccess.setGrantedByAccount(patientAccount);
+		profileAccessRepository.saveAndFlush(revokedAccess);
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyViewerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(3)));
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + unrelatedJwt))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + revokedJwt))
+			.andExpect(status().isNotFound());
+
+		List<AuditLog> patientViewAudits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(profileId).stream()
+			.filter(a -> AuditService.VISIT_LIST_VIEWED_BY_PATIENT.equals(a.getAction()))
+			.toList();
+		assertThat(patientViewAudits).hasSize(3);
+		assertThat(patientViewAudits)
+			.allSatisfy(audit -> assertThat(audit.getHospitalId()).isNull());
+	}
+
+	@Test
+	void visitsHaveNoUpdateOrDeleteEndpointsInApi() throws Exception {
+		// Verify no PUT, PATCH, or DELETE handler exists for any /visits path.
+		handlerMapping.getHandlerMethods().forEach((info, method) -> {
+			Set<String> patterns = info.getPatternValues();
+			boolean isVisitPath = patterns.stream().anyMatch(p -> p.contains("/visits"));
+			if (isVisitPath) {
+				assertThat(info.getMethodsCondition().getMethods())
+					.doesNotContain(RequestMethod.PUT, RequestMethod.PATCH, RequestMethod.DELETE);
+			}
+		});
+
+		Account caller = createAccount("9876543210");
+		String jwt = issueAccessToken(caller);
+		UUID hospitalId = UUID.randomUUID();
+		UUID profileId = UUID.randomUUID();
+		UUID visitId = UUID.randomUUID();
+
+		String hospitalCollection = "/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits";
+		String hospitalItem = hospitalCollection + "/" + visitId;
+		String profileCollection = "/api/profiles/" + profileId + "/visits";
+		String profileItem = profileCollection + "/" + visitId;
+
+		mockMvc.perform(put(hospitalCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+		mockMvc.perform(patch(hospitalCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+		mockMvc.perform(delete(hospitalCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+
+		mockMvc.perform(put(hospitalItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+		mockMvc.perform(patch(hospitalItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+		mockMvc.perform(delete(hospitalItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(put(profileCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+		mockMvc.perform(patch(profileCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+		mockMvc.perform(delete(profileCollection).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isMethodNotAllowed());
+
+		mockMvc.perform(put(profileItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+		mockMvc.perform(patch(profileItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+		mockMvc.perform(delete(profileItem).header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt))
+			.andExpect(status().isNotFound());
+	}
+
+	private void createVisit(
+		String doctorJwt,
+		UUID hospitalId,
+		UUID profileId,
+		LocalDate visitDate,
+		String chiefComplaint,
+		String diagnosis
+	) throws Exception {
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "%s",
+					  "diagnosis": "%s",
+					  "prescriptions": [
+					    {
+					      "medicineName": "Ibuprofen",
+					      "morning": 1,
+					      "durationDays": 3
+					    }
+					  ]
+					}
+					""".formatted(visitDate, chiefComplaint, diagnosis)))
+			.andExpect(status().isCreated());
+	}
+
+	private UUID createHospitalPatient(
+		String staffJwt,
+		UUID hospitalId,
+		String fullName,
+		String dob,
+		String contactMobile
+	) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "%s",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s"
+					}
+					""".formatted(fullName, dob, contactMobile)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+	}
+
+	private UUID registerHospital(String jwt, String name, String regNumber) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(
+					new RegisterHospitalRequest(name, regNumber, "Bengaluru", "Admin")
+				)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+	}
+
+	private UUID registerAndApproveHospital(
+		String adminJwt,
+		String superAdminJwt,
+		String name,
+		String regNumber
+	) throws Exception {
+		UUID hospitalId = registerHospital(adminJwt, name, regNumber);
+		mockMvc.perform(post("/api/admin/hospitals/" + hospitalId + "/approve")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + superAdminJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("ACTIVE"));
+		return hospitalId;
+	}
+
+	private HospitalStaff addStaff(
+		String adminJwt,
+		UUID hospitalId,
+		String mobile,
+		String fullName,
+		HospitalRole role
+	) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content(objectMapper.writeValueAsString(new AddHospitalStaffRequest(mobile, fullName, role))))
+			.andExpect(status().isCreated())
+			.andReturn();
+		UUID staffId = UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+		return hospitalStaffRepository.findById(staffId).orElseThrow();
+	}
+
+	private Account createAccount(String mobile) {
+		Account account = new Account();
+		account.setMobile(mobile);
+		return accountRepository.saveAndFlush(account);
+	}
+
+	private String issueAccessToken(Account account) {
+		Instant now = Instant.now();
+		JwsHeader header = JwsHeader.with(MacAlgorithm.HS256).build();
+		JwtClaimsSet claims = JwtClaimsSet.builder()
+			.subject(account.getId().toString())
+			.issuedAt(now)
+			.expiresAt(now.plus(Duration.ofMinutes(15)))
+			.build();
+		return jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
+	}
+
+}

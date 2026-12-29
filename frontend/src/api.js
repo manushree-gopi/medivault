@@ -328,3 +328,26 @@ export function rejectHospital(hospitalId) {
     method: 'POST',
   });
 }
+
+export function fetchHospitalPatientVisits(hospitalId, profileId, page = 0, size = 10) {
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+  });
+  return apiFetch(`/api/hospitals/${hospitalId}/patients/${profileId}/visits?${params.toString()}`);
+}
+
+export function createHospitalPatientVisit(hospitalId, profileId, payload) {
+  return apiFetch(`/api/hospitals/${hospitalId}/patients/${profileId}/visits`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function fetchProfileVisits(profileId, page = 0, size = 10) {
+  const params = new URLSearchParams({
+    page: String(page),
+    size: String(size),
+  });
+  return apiFetch(`/api/profiles/${profileId}/visits?${params.toString()}`);
+}

@@ -46,6 +46,7 @@ import org.testcontainers.utility.DockerImageName;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
@@ -142,7 +143,7 @@ class HospitalPatientControllerIntegrationTest {
 	@BeforeEach
 	void cleanTables() {
 		jdbcTemplate.execute(
-			"TRUNCATE TABLE refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
+			"TRUNCATE TABLE prescription_items, visits, refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
 		);
 	}
 
@@ -274,7 +275,9 @@ class HospitalPatientControllerIntegrationTest {
 		Account adminA = createAccount("9876543210");
 		Account doctorA = createAccount("9876543211");
 		Account nurseA = createAccount("9876543212");
+		Account labTechA = createAccount("9876543216");
 		Account removedDeskA = createAccount("9876543213");
+		Account nonStaff = createAccount("9876543217");
 		Account adminB = createAccount("9876543214");
 		Account pendingAdmin = createAccount("9876543215");
 		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
@@ -282,7 +285,9 @@ class HospitalPatientControllerIntegrationTest {
 		String adminAJwt = issueAccessToken(adminA);
 		String doctorAJwt = issueAccessToken(doctorA);
 		String nurseAJwt = issueAccessToken(nurseA);
+		String labTechAJwt = issueAccessToken(labTechA);
 		String removedDeskAJwt = issueAccessToken(removedDeskA);
+		String nonStaffJwt = issueAccessToken(nonStaff);
 		String adminBJwt = issueAccessToken(adminB);
 		String pendingAdminJwt = issueAccessToken(pendingAdmin);
 		String superAdminJwt = issueAccessToken(superAdmin);
@@ -293,6 +298,7 @@ class HospitalPatientControllerIntegrationTest {
 
 		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr. Vikram", HospitalRole.DOCTOR);
 		addStaff(adminAJwt, hospitalAId, nurseA.getMobile(), "Nurse Meera", HospitalRole.NURSE);
+		addStaff(adminAJwt, hospitalAId, labTechA.getMobile(), "Lab Tech", HospitalRole.LAB_TECH);
 		HospitalStaff removedDesk = addStaff(adminAJwt, hospitalAId, removedDeskA.getMobile(), "Desk Removed", HospitalRole.FRONT_DESK);
 		mockMvc.perform(org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete(
 				"/api/hospitals/" + hospitalAId + "/staff/" + removedDesk.getId()
@@ -308,16 +314,27 @@ class HospitalPatientControllerIntegrationTest {
 			}
 			""";
 
-		// DOCTOR, NURSE, and REMOVED FRONT_DESK get 404 on create and list.
-		for (String unauthorizedJwt : new String[]{doctorAJwt, nurseAJwt, removedDeskAJwt}) {
+		// DOCTOR, NURSE, LAB_TECH, REMOVED FRONT_DESK, and non-staff get 404 on create.
+		for (String unauthorizedCreateJwt : new String[]{doctorAJwt, nurseAJwt, labTechAJwt, removedDeskAJwt, nonStaffJwt}) {
 			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
-					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedJwt)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedCreateJwt)
 					.contentType(MediaType.APPLICATION_JSON)
 					.content(payload))
 				.andExpect(status().isNotFound());
+		}
 
+		// DOCTOR and NURSE of the ACTIVE hospital can list patients (200).
+		for (String allowedListJwt : new String[]{doctorAJwt, nurseAJwt}) {
 			mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients")
-					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedJwt))
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + allowedListJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(0)));
+		}
+
+		// LAB_TECH, REMOVED FRONT_DESK, and non-staff still get 404 on list.
+		for (String unauthorizedListJwt : new String[]{labTechAJwt, removedDeskAJwt, nonStaffJwt}) {
+			mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedListJwt))
 				.andExpect(status().isNotFound());
 		}
 
@@ -554,9 +571,9 @@ class HospitalPatientControllerIntegrationTest {
 		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Front Desk A", HospitalRole.FRONT_DESK);
 
 		String patientOneId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient One", "1985-08-20", patientAccount.getMobile(), "011122223331");
-		createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Two", "1986-01-01", "9333333332", null);
-		createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Three", "1987-02-02", "9333333333", null);
-		createHospitalPatient(adminBJwt, hospitalBId, "Hospital B Patient", "1988-03-03", "9444444444", null);
+		String patientTwoId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Two", "1986-01-01", "9333333332", null);
+		String patientThreeId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Three", "1987-02-02", "9333333333", null);
+		String hospitalBPatientId = createHospitalPatient(adminBJwt, hospitalBId, "Hospital B Patient", "1988-03-03", "9444444444", null);
 
 		// Create an UNLINKED row in Hospital A and ensure it is excluded from listing.
 		Profile unlinkedProfile = new Profile();
@@ -590,10 +607,12 @@ class HospitalPatientControllerIntegrationTest {
 			.andExpect(jsonPath("$.size").value(2))
 			.andExpect(jsonPath("$.totalElements").value(3))
 			.andExpect(jsonPath("$.totalPages").value(2))
+			.andExpect(jsonPath("$.content[0].profileId").value(patientThreeId))
 			.andExpect(jsonPath("$.content[0].fullName").value("Patient Three"))
 			.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"))
 			.andExpect(jsonPath("$.content[0].mvId").isNotEmpty())
 			.andExpect(jsonPath("$.content[0].linkedAt").isNotEmpty())
+			.andExpect(jsonPath("$.content[1].profileId").value(patientTwoId))
 			.andExpect(jsonPath("$.content[1].fullName").value("Patient Two"))
 			.andReturn();
 
@@ -605,6 +624,7 @@ class HospitalPatientControllerIntegrationTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskAJwt))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].profileId").value(patientOneId))
 			.andExpect(jsonPath("$.content[0].fullName").value("Patient One"))
 			.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"));
 
@@ -613,6 +633,7 @@ class HospitalPatientControllerIntegrationTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].profileId").value(hospitalBPatientId))
 			.andExpect(jsonPath("$.content[0].fullName").value("Hospital B Patient"));
 
 		// Invalid paging bounds are rejected with 400.
@@ -676,6 +697,131 @@ class HospitalPatientControllerIntegrationTest {
 			"DELETE FROM audit_logs WHERE id = ?",
 			anyAuditId
 		)).isInstanceOf(DataAccessException.class);
+	}
+
+	@Test
+	void doctorAndNurseCanListPatientsWithProfileIdAndWithoutSensitiveFieldsOrAuditLogs(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account frontDeskA = createAccount("9876543211");
+		Account doctorA = createAccount("9876543212");
+		Account nurseA = createAccount("9876543213");
+		Account labTechA = createAccount("9876543214");
+		Account adminB = createAccount("9876543215");
+		Account doctorB = createAccount("9876543216");
+		Account nonStaff = createAccount("9876543217");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String frontDeskAJwt = issueAccessToken(frontDeskA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String nurseAJwt = issueAccessToken(nurseA);
+		String labTechAJwt = issueAccessToken(labTechA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String nonStaffJwt = issueAccessToken(nonStaff);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-B");
+		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Front Desk A", HospitalRole.FRONT_DESK);
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr. Asha", HospitalRole.DOCTOR);
+		addStaff(adminAJwt, hospitalAId, nurseA.getMobile(), "Nurse Nina", HospitalRole.NURSE);
+		addStaff(adminAJwt, hospitalAId, labTechA.getMobile(), "Lab Tech", HospitalRole.LAB_TECH);
+		addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. Bose", HospitalRole.DOCTOR);
+
+		String firstDob = "1988-04-12";
+		String firstMobile = "9111222333";
+		String firstAadhaar = "012345678901";
+		String secondDob = "1979-11-05";
+		String secondMobile = "9444555666";
+
+		String firstPatientId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Kavya Menon", firstDob, firstMobile, firstAadhaar);
+		String secondPatientId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Suresh Verma", secondDob, secondMobile, null);
+		createHospitalPatient(adminBJwt, hospitalBId, "Other Hospital Patient", "1990-02-02", "9777888999", null);
+
+		Profile firstProfile = profileRepository.findById(UUID.fromString(firstPatientId)).orElseThrow();
+		Profile secondProfile = profileRepository.findById(UUID.fromString(secondPatientId)).orElseThrow();
+		long auditCountBeforeList = auditLogRepository.count();
+
+		// DOCTOR, NURSE, FRONT_DESK, and HOSPITAL_ADMIN all get 200 with profileId and no dob/aadhaar/contactMobile.
+		for (String allowedJwt : new String[]{doctorAJwt, nurseAJwt, frontDeskAJwt, adminAJwt}) {
+			MvcResult result = mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + allowedJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(2)))
+				.andExpect(jsonPath("$.content[0].profileId").value(secondPatientId))
+				.andExpect(jsonPath("$.content[0].mvId").value(secondProfile.getMvId()))
+				.andExpect(jsonPath("$.content[0].fullName").value("Suresh Verma"))
+				.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"))
+				.andExpect(jsonPath("$.content[0].linkedAt").isNotEmpty())
+				.andExpect(jsonPath("$.content[1].profileId").value(firstPatientId))
+				.andExpect(jsonPath("$.content[1].mvId").value(firstProfile.getMvId()))
+				.andExpect(jsonPath("$.content[1].fullName").value("Kavya Menon"))
+				.andExpect(jsonPath("$.content[1].status").value("UNCLAIMED"))
+				.andExpect(jsonPath("$.content[1].linkedAt").isNotEmpty())
+				.andReturn();
+
+			assertListResponseContainsOnlySafeFields(
+				result.getResponse().getContentAsString(),
+				firstDob,
+				secondDob,
+				firstAadhaar,
+				"XXXX XXXX 8901",
+				firstMobile,
+				secondMobile,
+				"Other Hospital Patient"
+			);
+		}
+
+		// LAB_TECH, other-hospital staff, and non-staff get 404 on list.
+		for (String unauthorizedListJwt : new String[]{labTechAJwt, doctorBJwt, adminBJwt, nonStaffJwt}) {
+			mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + unauthorizedListJwt))
+				.andExpect(status().isNotFound());
+		}
+
+		// DOCTOR and NURSE still get 404 when trying POST create patient.
+		String createPayload = """
+			{
+			  "fullName": "Blocked Create",
+			  "dob": "1991-01-01",
+			  "gender": "FEMALE",
+			  "contactMobile": "9555666777"
+			}
+			""";
+		for (String clinicalJwt : new String[]{doctorAJwt, nurseAJwt}) {
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + clinicalJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content(createPayload))
+				.andExpect(status().isNotFound());
+		}
+
+		// Listing must not write audit log rows or log names/MV-IDs.
+		assertThat(auditLogRepository.count()).isEqualTo(auditCountBeforeList);
+		assertThat(output.getAll())
+			.doesNotContain(
+				"Kavya Menon",
+				"Suresh Verma",
+				firstProfile.getMvId(),
+				secondProfile.getMvId(),
+				firstAadhaar,
+				firstMobile,
+				secondMobile
+			);
+	}
+
+	private void assertListResponseContainsOnlySafeFields(String responseBody, String... forbiddenFragments) throws Exception {
+		JsonNode root = objectMapper.readTree(responseBody);
+		for (JsonNode item : root.get("content")) {
+			List<String> fieldNames = new ArrayList<>();
+			item.fieldNames().forEachRemaining(fieldNames::add);
+			assertThat(fieldNames).containsExactlyInAnyOrder("profileId", "mvId", "fullName", "status", "linkedAt");
+		}
+		assertThat(responseBody).doesNotContain("dob", "aadhaar", "aadhaarMasked", "aadhaarLast4", "aadhaarHash", "contactMobile", "gender");
+		for (String forbidden : forbiddenFragments) {
+			assertThat(responseBody).doesNotContain(forbidden);
+		}
 	}
 
 	private String createHospitalPatient(

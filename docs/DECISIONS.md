@@ -17,6 +17,7 @@ A caller without access to a profile receives 404 rather than 403 so profile exi
 
 ## 6. Privacy
 Never log OTPs, tokens, full mobile numbers, or Aadhaar numbers.
+DOCTOR and NURSE can list the hospital's patients (name and MV-ID only, no clinical data); creating patients stays FRONT_DESK and HOSPITAL_ADMIN only.
 
 ## 7. Process
 Use one feature branch per step and do not merge database changes into `main` until the cloud database is set up, because Render deploys `main` automatically. All data is dummy data and the project is a prototype.
@@ -44,3 +45,6 @@ The stack uses only free, no-credit-card services: Render free web service for t
 
 ## 15. Honest limitations
 The README must list key prototype limitations: simulated SMS (demo OTP), demo Aadhaar with no UIDAI verification, self-declared emergency accessor details, downloaded copies that cannot be recalled, and delays when the free Render instance sleeps.
+
+## 16. Visits and prescriptions
+Only `DOCTOR` staff of an active hospital can create visits, while `DOCTOR` and `NURSE` staff can read clinical visits of their own hospital; front desk and hospital admin staff cannot create or read visits and receive 404. Visits and prescriptions are immutable for now with no update or delete endpoints, patients with active profile access see visits from all linked hospitals, and recorded vitals have plausible-range checks.

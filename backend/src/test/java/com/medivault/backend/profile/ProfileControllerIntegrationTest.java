@@ -123,7 +123,7 @@ class ProfileControllerIntegrationTest {
 	@BeforeEach
 	void cleanTables() {
 		jdbcTemplate.execute(
-			"TRUNCATE TABLE refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
+			"TRUNCATE TABLE prescription_items, visits, refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
 		);
 	}
 
