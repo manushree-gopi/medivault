@@ -7,12 +7,26 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 /**
  * Spring Data repository for hospital-patient links and paginated active patient listings.
  */
 public interface HospitalPatientLinkRepository extends JpaRepository<HospitalPatientLink, UUID> {
+
+	@Query("""
+		select l from HospitalPatientLink l
+		join fetch l.profile p
+		where l.hospital.id = :hospitalId
+		  and l.profile.id = :profileId
+		  and l.status = :status
+		""")
+	Optional<HospitalPatientLink> findByHospitalIdAndProfileIdAndStatusWithProfile(
+		@Param("hospitalId") UUID hospitalId,
+		@Param("profileId") UUID profileId,
+		@Param("status") HospitalPatientLinkStatus status
+	);
 
 	@Query(
 		value = """

@@ -44,3 +44,6 @@ The stack uses only free, no-credit-card services: Render free web service for t
 
 ## 15. Honest limitations
 The README must list key prototype limitations: simulated SMS (demo OTP), demo Aadhaar with no UIDAI verification, self-declared emergency accessor details, downloaded copies that cannot be recalled, and delays when the free Render instance sleeps.
+
+## 16. Visits and prescriptions
+Only `DOCTOR` staff of an active hospital can create visits, while `DOCTOR` and `NURSE` staff can read clinical visits of their own hospital; front desk and hospital admin staff cannot create or read visits and receive 404. Visits and prescriptions are immutable for now with no update or delete endpoints, patients with active profile access see visits from all linked hospitals, and recorded vitals have plausible-range checks.
