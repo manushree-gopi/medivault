@@ -1,4 +1,6 @@
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
+import { fetchMyHospitals } from '../api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useProfiles } from '../context/ProfileContext.jsx';
 import { formatSwitcherLabel } from '../profileUtils.js';
@@ -8,6 +10,19 @@ export function Layout({ children }) {
   const { profiles, selectedProfileId, setSelectedProfileId } = useProfiles();
   const navigate = useNavigate();
   const location = useLocation();
+
+  const myHospitalsQuery = useQuery({
+    queryKey: ['myHospitals'],
+    queryFn: fetchMyHospitals,
+    enabled: isAuthenticated,
+  });
+
+  const showHospitalLink =
+    isAuthenticated &&
+    !myHospitalsQuery.isLoading &&
+    !myHospitalsQuery.isError &&
+    Array.isArray(myHospitalsQuery.data) &&
+    myHospitalsQuery.data.length > 0;
 
   const isPatientRoute =
     location.pathname.startsWith('/profiles') || location.pathname.startsWith('/claim');
@@ -41,18 +56,20 @@ export function Layout({ children }) {
                 >
                   Patient
                 </Link>
-                <NavLink
-                  to="/hospitals"
-                  className={({ isActive }) =>
-                    `rounded-lg px-2.5 py-1.5 text-sm font-medium transition ${
-                      isActive
-                        ? 'bg-teal-50 text-teal-800'
-                        : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
-                    }`
-                  }
-                >
-                  Hospital
-                </NavLink>
+                {showHospitalLink && (
+                  <NavLink
+                    to="/hospitals"
+                    className={({ isActive }) =>
+                      `rounded-lg px-2.5 py-1.5 text-sm font-medium transition ${
+                        isActive
+                          ? 'bg-teal-50 text-teal-800'
+                          : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      }`
+                    }
+                  >
+                    Hospital
+                  </NavLink>
+                )}
               </nav>
             )}
           </div>

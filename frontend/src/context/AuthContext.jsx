@@ -89,13 +89,17 @@ export function AuthProvider({ children }) {
     };
   }, [queryClient, runStartupRefresh]);
 
-  const login = useCallback((accessToken, refreshToken) => {
-    refreshAttemptIdRef.current += 1;
-    setTokens(accessToken, refreshToken);
-    setIsAuthenticated(true);
-    setIsLoading(false);
-    setRefreshError(false);
-  }, []);
+  const login = useCallback(
+    (accessToken, refreshToken) => {
+      refreshAttemptIdRef.current += 1;
+      queryClient.clear();
+      setTokens(accessToken, refreshToken);
+      setIsAuthenticated(true);
+      setIsLoading(false);
+      setRefreshError(false);
+    },
+    [queryClient],
+  );
 
   const logout = useCallback(async () => {
     refreshAttemptIdRef.current += 1;

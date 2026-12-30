@@ -511,6 +511,9 @@ describe('MediVault routing and protected pages', () => {
       if (url === '/api/profiles/claimable') {
         return Promise.resolve(jsonResponse(200, []));
       }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
       if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
         return Promise.resolve(
           jsonResponse(200, {
@@ -797,6 +800,9 @@ describe('MediVault routing and protected pages', () => {
       if (url === '/api/profiles/claimable') {
         return Promise.resolve(jsonResponse(200, []));
       }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
       if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
         return Promise.resolve(
           jsonResponse(200, {
@@ -893,6 +899,9 @@ describe('MediVault routing and protected pages', () => {
         );
       }
       if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
         return Promise.resolve(jsonResponse(200, []));
       }
       if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
