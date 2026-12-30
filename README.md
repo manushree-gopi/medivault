@@ -73,7 +73,7 @@ Anyone without access (wrong role, inactive staff or hospital, unlinked patient,
 
 ## Testing and CI
 
-- **Automated tests:** 73 backend tests (JUnit 5 + Testcontainers) and 61 frontend tests (Vitest + React Testing Library).
+- **Automated tests:** 74 backend tests (JUnit 5 + Testcontainers) and 61 frontend tests (Vitest + React Testing Library).
 - **CI (`.github/workflows/ci.yml`):** Runs on pushes to `main` and on pull requests with two jobs:
   - `build`: builds and verifies the backend using `./mvnw -B verify` (Java 21).
   - `frontend`: runs `npm ci`, `npm test`, and `npm run build` in `frontend/` (Node 24).
