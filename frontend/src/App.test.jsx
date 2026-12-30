@@ -1,11 +1,22 @@
+import { StrictMode, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext.jsx';
 import { ProfileProvider } from './context/ProfileContext.jsx';
-import { getAccessToken, getRefreshToken, setTokens } from './api.js';
+import { getAccessToken, getRefreshToken, refreshAccessToken, setTokens } from './api.js';
 import App from './App.jsx';
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 function renderAtRoute(initialPath) {
   const queryClient = new QueryClient({
@@ -450,5 +461,476 @@ describe('MediVault routing and protected pages', () => {
       /^Demo environment · Fictional data only · Not medical advice$/,
     );
     expect(footer).toHaveClass('text-center', 'text-xs', 'text-slate-500');
+  });
+
+  it('refreshes the token before protected data requests on reload and shows loading state while refreshing', async () => {
+    window.sessionStorage.setItem('medivault_refresh_token', 'refresh-1');
+    expect(getAccessToken()).toBeNull();
+
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const alertSpy = vi.spyOn(window, 'alert').mockImplementation(() => {});
+    const confirmSpy = vi.spyOn(window, 'confirm').mockImplementation(() => true);
+    const promptSpy = vi.spyOn(window, 'prompt').mockImplementation(() => '');
+
+    const refreshDeferred = deferred();
+    const requestLog = [];
+
+    const fetchMock = vi.fn((url, init) => {
+      requestLog.push(url);
+      if (url === '/api/auth/refresh') {
+        expect(init?.method).toBe('POST');
+        expect(JSON.parse(init.body)).toEqual({ refreshToken: 'refresh-1' });
+        return refreshDeferred.promise;
+      }
+
+      const authHeader = init?.headers?.get('Authorization');
+      if (authHeader !== 'Bearer fresh-access') {
+        return Promise.resolve(jsonResponse(401, { error: 'Unauthorized' }));
+      }
+
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-2345ABCD',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            content: [],
+            page: 0,
+            size: 10,
+            totalElements: 0,
+            totalPages: 0,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /my profiles/i })).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(requestLog).toEqual(['/api/auth/refresh']);
+    });
+
+    refreshDeferred.resolve(
+      jsonResponse(200, {
+        accessToken: 'fresh-access',
+        refreshToken: 'refresh-2',
+        expiresInSeconds: 900,
+      }),
+    );
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: 'Asha Devi' })).toBeInTheDocument();
+
+    expect(requestLog[0]).toBe('/api/auth/refresh');
+    expect(requestLog).toContain('/api/profiles');
+    expect(requestLog).toContain('/api/profiles/claimable');
+    for (let i = 0; i < fetchMock.mock.results.length; i += 1) {
+      const response = await fetchMock.mock.results[i].value;
+      expect(response.status).not.toBe(401);
+    }
+
+    expect(getAccessToken()).toBe('fresh-access');
+    expect(getRefreshToken()).toBe('refresh-2');
+    expect(window.localStorage.length).toBe(0);
+    expect(consoleLogSpy).not.toHaveBeenCalled();
+    expect(consoleInfoSpy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    expect(alertSpy).not.toHaveBeenCalled();
+    expect(confirmSpy).not.toHaveBeenCalled();
+    expect(promptSpy).not.toHaveBeenCalled();
+  });
+
+  it('calls /api/auth/refresh exactly once across StrictMode double effects and concurrent refresh callers', async () => {
+    window.sessionStorage.setItem('medivault_refresh_token', 'refresh-1');
+    const refreshDeferred = deferred();
+    let refreshCalls = 0;
+
+    function ExtraRefreshEffect() {
+      useEffect(() => {
+        refreshAccessToken().catch(() => {});
+      }, []);
+      return null;
+    }
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/auth/refresh') {
+        refreshCalls += 1;
+        return refreshDeferred.promise;
+      }
+      if (url === '/api/profiles' || url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/profiles']}>
+            <AuthProvider>
+              <ExtraRefreshEffect />
+              <ProfileProvider>
+                <App />
+              </ProfileProvider>
+            </AuthProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+
+    await waitFor(() => {
+      expect(refreshCalls).toBe(1);
+    });
+
+    refreshDeferred.resolve(
+      jsonResponse(200, {
+        accessToken: 'fresh-access',
+        refreshToken: 'refresh-2',
+        expiresInSeconds: 900,
+      }),
+    );
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    expect(refreshCalls).toBe(1);
+    expect(getAccessToken()).toBe('fresh-access');
+    expect(getRefreshToken()).toBe('refresh-2');
+  });
+
+  it('clears tokens, redirects to /login, and sends no data requests when startup refresh fails with 401', async () => {
+    window.sessionStorage.setItem('medivault_refresh_token', 'refresh-1');
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/auth/refresh') {
+        return Promise.resolve(jsonResponse(401, { error: 'Invalid or expired refresh token' }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /sign in to medivault/i })).toBeInTheDocument();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/refresh');
+    expect(getAccessToken()).toBeNull();
+    expect(getRefreshToken()).toBeNull();
+    expect(window.sessionStorage.length).toBe(0);
+  });
+
+  it('does not call /api/auth/refresh and redirects to /login when there is no refresh token', async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /sign in to medivault/i })).toBeInTheDocument();
+    });
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(getAccessToken()).toBeNull();
+    expect(getRefreshToken()).toBeNull();
+  });
+
+  it('refreshes once and retries when a request gets 401 while the app is open', async () => {
+    setTokens('access-1', 'refresh-1');
+    let postAttempts = 0;
+    let refreshCalls = 0;
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles' && (!init || !init.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles' && init?.method === 'POST') {
+        postAttempts += 1;
+        if (postAttempts === 1) {
+          expect(init.headers.get('Authorization')).toBe('Bearer access-1');
+          return Promise.resolve(jsonResponse(401, { error: 'Token expired' }));
+        }
+        expect(init.headers.get('Authorization')).toBe('Bearer fresh-access');
+        return Promise.resolve(
+          jsonResponse(201, {
+            id: 'prof-new',
+            mvId: 'MV-9999ZZZZ',
+            fullName: 'Asha Devi',
+            dob: '1985-04-12',
+            gender: 'FEMALE',
+            status: 'ACTIVE',
+            role: 'OWNER',
+          }),
+        );
+      }
+      if (url === '/api/auth/refresh') {
+        refreshCalls += 1;
+        return Promise.resolve(
+          jsonResponse(200, {
+            accessToken: 'fresh-access',
+            refreshToken: 'refresh-2',
+            expiresInSeconds: 900,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles/new');
+
+    fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Asha Devi' } });
+    fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '1985-04-12' } });
+    fireEvent.change(screen.getByLabelText(/gender/i), { target: { value: 'FEMALE' } });
+    fireEvent.click(screen.getByRole('button', { name: /create profile/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    });
+
+    expect(postAttempts).toBe(2);
+    expect(refreshCalls).toBe(1);
+    expect(getAccessToken()).toBe('fresh-access');
+    expect(getRefreshToken()).toBe('refresh-2');
+  });
+
+  it.each([
+    ['502', () => Promise.resolve(jsonResponse(502, { error: 'Bad Gateway' }))],
+    ['network error', () => Promise.reject(new TypeError('Failed to fetch'))],
+    ['429', () => Promise.resolve(jsonResponse(429, { error: 'Too many requests' }))],
+  ])(
+    'keeps tokens, stays off /login, sends no data requests, and shows wake-up Retry UI when startup refresh fails with %s',
+    async (_label, refreshResponseFactory) => {
+      window.sessionStorage.setItem('medivault_refresh_token', 'refresh-1');
+      const fetchMock = vi.fn((url) => {
+        if (url === '/api/auth/refresh') {
+          return refreshResponseFactory();
+        }
+        return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      renderAtRoute('/profiles');
+
+      expect(await screen.findByText('Server is waking up. Please try again.')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Retry' })).toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /sign in to medivault/i })).not.toBeInTheDocument();
+      expect(screen.queryByRole('heading', { name: /my profiles/i })).not.toBeInTheDocument();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toBe('/api/auth/refresh');
+      expect(getAccessToken()).toBeNull();
+      expect(getRefreshToken()).toBe('refresh-1');
+      expect(window.sessionStorage.getItem('medivault_refresh_token')).toBe('refresh-1');
+    },
+  );
+
+  it('re-runs startup refresh once per Retry attempt and loads protected data once Retry succeeds', async () => {
+    window.sessionStorage.setItem('medivault_refresh_token', 'refresh-1');
+    const retryDeferred = deferred();
+    const requestLog = [];
+    let refreshCalls = 0;
+
+    const fetchMock = vi.fn((url, init) => {
+      requestLog.push(url);
+      if (url === '/api/auth/refresh') {
+        refreshCalls += 1;
+        if (refreshCalls === 1) {
+          return Promise.resolve(jsonResponse(502, { error: 'Bad Gateway' }));
+        }
+        return retryDeferred.promise;
+      }
+
+      if (init?.headers?.get('Authorization') !== 'Bearer fresh-access') {
+        return Promise.resolve(jsonResponse(401, { error: 'Unauthorized' }));
+      }
+
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-2345ABCD',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            content: [],
+            page: 0,
+            size: 10,
+            totalElements: 0,
+            totalPages: 0,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    render(
+      <StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter initialEntries={['/profiles']}>
+            <AuthProvider>
+              <ProfileProvider>
+                <App />
+              </ProfileProvider>
+            </AuthProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </StrictMode>,
+    );
+
+    expect(await screen.findByText('Server is waking up. Please try again.')).toBeInTheDocument();
+    expect(refreshCalls).toBe(1);
+    expect(requestLog).toEqual(['/api/auth/refresh']);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => {
+      expect(refreshCalls).toBe(2);
+    });
+    expect(screen.getByText('Loading...')).toBeInTheDocument();
+    expect(requestLog).toEqual(['/api/auth/refresh', '/api/auth/refresh']);
+
+    retryDeferred.resolve(
+      jsonResponse(200, {
+        accessToken: 'fresh-access',
+        refreshToken: 'refresh-2',
+        expiresInSeconds: 900,
+      }),
+    );
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    expect(await screen.findByRole('article', { name: 'Asha Devi' })).toBeInTheDocument();
+    expect(refreshCalls).toBe(2);
+    expect(requestLog).toContain('/api/profiles');
+    expect(requestLog).toContain('/api/profiles/claimable');
+    expect(getAccessToken()).toBe('fresh-access');
+    expect(getRefreshToken()).toBe('refresh-2');
+  });
+
+  it('does not log out and keeps tokens when an open-app data request gets 401 and refresh returns 502', async () => {
+    setTokens('access-1', 'refresh-1');
+    let refreshCalls = 0;
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-1111AAAA',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+            {
+              id: 'prof-2',
+              mvId: 'MV-2222BBBB',
+              fullName: 'Rohan Das',
+              dob: '1992-08-15',
+              gender: 'MALE',
+              relation: 'Spouse',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: null,
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            content: [],
+            page: 0,
+            size: 10,
+            totalElements: 0,
+            totalPages: 0,
+          }),
+        );
+      }
+      if (url === '/api/profiles/prof-2/visits?page=0&size=10') {
+        return Promise.resolve(jsonResponse(401, { error: 'Token expired' }));
+      }
+      if (url === '/api/auth/refresh') {
+        refreshCalls += 1;
+        return Promise.resolve(jsonResponse(502, { error: 'Bad Gateway' }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    expect(await screen.findByRole('option', { name: 'Rohan (MV-2222BBBB)' })).toBeInTheDocument();
+    expect(await screen.findByText('No visits yet')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/active profile/i), { target: { value: 'prof-2' } });
+
+    expect(await screen.findByText('Unable to load visits right now.')).toBeInTheDocument();
+    expect(refreshCalls).toBe(1);
+    expect(screen.getByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /logout/i })).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: /sign in to medivault/i })).not.toBeInTheDocument();
+    expect(getAccessToken()).toBe('access-1');
+    expect(getRefreshToken()).toBe('refresh-1');
+    expect(window.sessionStorage.getItem('medivault_refresh_token')).toBe('refresh-1');
   });
 });
