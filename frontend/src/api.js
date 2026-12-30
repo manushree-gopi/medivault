@@ -108,8 +108,14 @@ function buildErrorMessage(data, status) {
   return `Request failed with status ${status}`;
 }
 
-async function refreshAccessToken() {
-  // Share one in-flight refresh so parallel 401s do not reuse rotated refresh tokens.
+const REJECTED_REFRESH_STATUSES = new Set([400, 401, 403]);
+
+export function isRejectedRefreshError(error) {
+  return error instanceof ApiError && REJECTED_REFRESH_STATUSES.has(error.status);
+}
+
+export async function refreshAccessToken() {
+  // Share one in-flight refresh so parallel calls and 401s do not reuse rotated refresh tokens.
   if (refreshPromise) {
     return refreshPromise;
   }
@@ -117,6 +123,7 @@ async function refreshAccessToken() {
   refreshPromise = (async () => {
     const refreshToken = readStorageRefreshToken();
     if (!refreshToken) {
+      clearTokens();
       throw new ApiError('Session expired', 401);
     }
 
@@ -128,7 +135,12 @@ async function refreshAccessToken() {
 
     const data = await parseResponseBody(response);
     if (!response.ok || !data?.accessToken || !data?.refreshToken) {
-      throw new ApiError(buildErrorMessage(data, response.status || 401), response.status || 401, data);
+      const status = typeof response.status === 'number' ? response.status : 401;
+      const error = new ApiError(buildErrorMessage(data, status), status, data);
+      if (REJECTED_REFRESH_STATUSES.has(status)) {
+        clearTokens();
+      }
+      throw error;
     }
 
     setTokens(data.accessToken, data.refreshToken);
@@ -178,11 +190,10 @@ export async function apiFetch(url, options = {}) {
     try {
       nextToken = await refreshAccessToken();
     } catch (error) {
-      forceLogout();
-      if (error instanceof ApiError) {
-        throw error;
+      if (isRejectedRefreshError(error)) {
+        forceLogout();
       }
-      throw new ApiError('Session expired', 401);
+      throw error;
     }
 
     response = await executeFetch(url, requestOptions, nextToken);
