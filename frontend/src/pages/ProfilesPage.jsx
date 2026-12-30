@@ -173,6 +173,24 @@ export function ProfilesPage() {
           })}
         </div>
       )}
+
+      <section
+        aria-label="Hospital registration"
+        className="flex flex-col gap-3 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-sm sm:flex-row sm:items-center sm:justify-between"
+      >
+        <div>
+          <h2 className="text-sm font-semibold text-slate-900">Manage a hospital or clinic?</h2>
+          <p className="text-sm text-slate-600">
+            Register your facility to add patients and record visits.
+          </p>
+        </div>
+        <Link
+          to="/hospitals"
+          className="inline-flex shrink-0 items-center justify-center rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+        >
+          Register your hospital
+        </Link>
+      </section>
     </div>
   );
 }

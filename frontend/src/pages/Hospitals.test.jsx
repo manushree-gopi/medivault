@@ -7,6 +7,16 @@ import { ProfileProvider } from '../context/ProfileContext.jsx';
 import { setTokens } from '../api.js';
 import App from '../App.jsx';
 
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 function renderAtRoute(initialPath) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -122,7 +132,11 @@ describe('Hospital and admin screens', () => {
 
     const nav = screen.getByRole('navigation', { name: /main navigation/i });
     expect(within(nav).getByRole('link', { name: 'Patient' })).toHaveAttribute('href', '/profiles');
-    expect(within(nav).getByRole('link', { name: 'Hospital' })).toHaveAttribute('href', '/hospitals');
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+    expect(await within(nav).findByRole('link', { name: 'Hospital' })).toHaveAttribute(
+      'href',
+      '/hospitals',
+    );
     expect(screen.queryByRole('link', { name: /admin/i })).not.toBeInTheDocument();
 
     const cityCard = await screen.findByRole('article', { name: 'City Care Hospital' });
@@ -703,5 +717,306 @@ describe('Hospital and admin screens', () => {
       expect(screen.getByText('Hospital rejected.')).toBeInTheDocument();
     });
     expect(screen.getByText(/no pending hospitals to review/i)).toBeInTheDocument();
+  });
+
+  it('shows the Hospital header link to staff only after /api/hospitals/mine finishes loading', async () => {
+    setTokens('access-1', 'refresh-1');
+    const hospitalsDeferred = deferred();
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles' || url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
+        return hospitalsDeferred.promise;
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(nav).getByRole('link', { name: 'Patient' })).toHaveAttribute('href', '/profiles');
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    hospitalsDeferred.resolve(
+      jsonResponse(200, [
+        {
+          id: 'h-1',
+          name: 'City Care Hospital',
+          registrationNumber: 'REG-1001',
+          city: 'Bengaluru',
+          status: 'ACTIVE',
+          role: 'DOCTOR',
+          createdAt: '2026-12-20T09:00:00Z',
+        },
+      ]),
+    );
+
+    expect(await within(nav).findByRole('link', { name: 'Hospital' })).toHaveAttribute(
+      'href',
+      '/hospitals',
+    );
+  });
+
+  it('hides the Hospital header link for non-staff and lets them reach the register form from /profiles and directly', async () => {
+    setTokens('access-1', 'refresh-1');
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles' || url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const firstView = renderAtRoute('/profiles');
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/hospitals/mine', expect.anything());
+    });
+
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(nav).getByRole('link', { name: 'Patient' })).toHaveAttribute('href', '/profiles');
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    const registerLink = screen.getByRole('link', { name: /register your hospital/i });
+    expect(registerLink).toHaveAttribute('href', '/hospitals');
+    fireEvent.click(registerLink);
+
+    expect(await screen.findByRole('heading', { name: /^hospitals$/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /register hospital/i })).toBeInTheDocument();
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    firstView.unmount();
+
+    renderAtRoute('/hospitals');
+    expect(await screen.findByRole('heading', { name: /^hospitals$/i })).toBeInTheDocument();
+    expect(await screen.findByText(/no hospitals yet/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /register hospital/i })).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('navigation', { name: /main navigation/i })).queryByRole('link', {
+        name: 'Hospital',
+      }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the Hospital header link without a page reload after registering a hospital', async () => {
+    setTokens('access-1', 'refresh-1');
+    let hospitals = [];
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles' || url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, hospitals));
+      }
+      if (url === '/api/hospitals' && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        const created = {
+          id: 'h-new',
+          name: body.name,
+          registrationNumber: body.registrationNumber,
+          city: body.city,
+          status: 'PENDING',
+          role: 'HOSPITAL_ADMIN',
+          createdAt: '2026-12-30T10:00:00Z',
+        };
+        hospitals = [created];
+        return Promise.resolve(jsonResponse(201, created));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const registerLink = await screen.findByRole('link', { name: /register your hospital/i });
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    fireEvent.click(registerLink);
+
+    expect(await screen.findByRole('button', { name: /register hospital/i })).toBeInTheDocument();
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/hospital name/i), {
+      target: { value: 'Community Health' },
+    });
+    fireEvent.change(screen.getByLabelText(/registration number \(not verified\)/i), {
+      target: { value: 'REG-7070' },
+    });
+    fireEvent.change(screen.getByLabelText(/^city$/i), {
+      target: { value: 'Hyderabad' },
+    });
+    fireEvent.change(screen.getByLabelText(/my name/i), {
+      target: { value: 'Dr. Arjun' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /register hospital/i }));
+
+    expect(await within(nav).findByRole('link', { name: 'Hospital' })).toHaveAttribute(
+      'href',
+      '/hospitals',
+    );
+    expect(await screen.findByRole('article', { name: 'Community Health' })).toBeInTheDocument();
+  });
+
+  it('keeps the Hospital header link hidden and does not break the page when /api/hospitals/mine fails', async () => {
+    setTokens('access-1', 'refresh-1');
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-2345ABCD',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            content: [],
+            page: 0,
+            size: 10,
+            totalElements: 0,
+            totalPages: 0,
+          }),
+        );
+      }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(500, { error: 'Internal server error' }));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    expect(await screen.findByRole('article', { name: 'Asha Devi' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /register your hospital/i })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith('/api/hospitals/mine', expect.anything());
+    });
+
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(nav).getByRole('link', { name: 'Patient' })).toHaveAttribute('href', '/profiles');
+    expect(within(nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+  });
+
+  it('does not reuse cached hospital data from the first user after logout and login as a second user', async () => {
+    setTokens('access-user-1', 'refresh-user-1');
+    const user2HospitalsDeferred = deferred();
+    const hospitalRequests = [];
+
+    const fetchMock = vi.fn((url, init) => {
+      const authHeader = init?.headers?.get('Authorization');
+
+      if (url === '/api/profiles' || url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
+        hospitalRequests.push(authHeader);
+        if (authHeader === 'Bearer access-user-1') {
+          return Promise.resolve(
+            jsonResponse(200, [
+              {
+                id: 'h-1',
+                name: 'City Care Hospital',
+                registrationNumber: 'REG-1001',
+                city: 'Bengaluru',
+                status: 'ACTIVE',
+                role: 'DOCTOR',
+                createdAt: '2026-12-20T09:00:00Z',
+              },
+            ]),
+          );
+        }
+        if (authHeader === 'Bearer access-user-2') {
+          return user2HospitalsDeferred.promise;
+        }
+      }
+      if (url === '/api/auth/logout') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (url === '/api/auth/otp/request') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            message: 'OTP sent',
+            expiresInSeconds: 300,
+            demoOtp: '123456',
+          }),
+        );
+      }
+      if (url === '/api/auth/otp/verify') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            accessToken: 'access-user-2',
+            refreshToken: 'refresh-user-2',
+            expiresInSeconds: 900,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(await within(nav).findByRole('link', { name: 'Hospital' })).toHaveAttribute(
+      'href',
+      '/hospitals',
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /logout/i }));
+
+    expect(await screen.findByRole('heading', { name: /sign in to medivault/i })).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText(/mobile number/i), {
+      target: { value: '9876543211' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /send otp/i }));
+
+    await waitFor(() => {
+      expect(screen.getByLabelText(/^otp$/i)).toBeInTheDocument();
+    });
+    fireEvent.change(screen.getByLabelText(/^otp$/i), {
+      target: { value: '123456' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /verify otp/i }));
+
+    expect(await screen.findByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    const user2Nav = screen.getByRole('navigation', { name: /main navigation/i });
+    expect(within(user2Nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(hospitalRequests).toEqual(['Bearer access-user-1', 'Bearer access-user-2']);
+    });
+
+    user2HospitalsDeferred.resolve(jsonResponse(200, []));
+    await waitFor(() => {
+      expect(screen.getByRole('link', { name: /register your hospital/i })).toBeInTheDocument();
+    });
+    expect(within(user2Nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
   });
 });
