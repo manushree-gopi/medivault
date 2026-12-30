@@ -44,6 +44,9 @@ public class HospitalStaff {
 	@Column(nullable = false, length = 20)
 	private HospitalRole role;
 
+	@Column(length = 100)
+	private String specialization;
+
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 20)
 	private HospitalStaffStatus status = HospitalStaffStatus.ACTIVE;
@@ -105,6 +108,14 @@ public class HospitalStaff {
 
 	public void setRole(HospitalRole role) {
 		this.role = role;
+	}
+
+	public String getSpecialization() {
+		return specialization;
+	}
+
+	public void setSpecialization(String specialization) {
+		this.specialization = specialization;
 	}
 
 	public HospitalStaffStatus getStatus() {

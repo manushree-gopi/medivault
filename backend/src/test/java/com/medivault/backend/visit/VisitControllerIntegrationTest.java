@@ -861,6 +861,153 @@ class VisitControllerIntegrationTest {
 			.andExpect(status().isNotFound());
 	}
 
+	@Test
+	void visitResponsesIncludeDoctorSpecializationAndPreserveHistoryOnRemovalOrReadd(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account doctorWithSpec = createAccount("9876543211");
+		Account doctorWithoutSpec = createAccount("9876543212");
+		Account nurse = createAccount("9876543213");
+		Account patient = createAccount("9444444441");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String doctorWithSpecJwt = issueAccessToken(doctorWithSpec);
+		String doctorWithoutSpecJwt = issueAccessToken(doctorWithoutSpec);
+		String nurseJwt = issueAccessToken(nurse);
+		String patientJwt = issueAccessToken(patient);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Specialty Clinic", "REG-SPEC");
+		HospitalStaff firstDoctorStaff = addStaff(
+			adminJwt,
+			hospitalId,
+			doctorWithSpec.getMobile(),
+			"Dr. Kavya Rao",
+			HospitalRole.DOCTOR,
+			"Cardiology"
+		);
+		addStaff(
+			adminJwt,
+			hospitalId,
+			doctorWithoutSpec.getMobile(),
+			"Dr. Vikram Mehta",
+			HospitalRole.DOCTOR,
+			null
+		);
+		addStaff(adminJwt, hospitalId, nurse.getMobile(), "Nurse Leela", HospitalRole.NURSE, null);
+
+		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Suresh Kumar", "1988-06-15", patient.getMobile());
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1988-06-15"
+					}
+					""".formatted(profile.getMvId())))
+			.andExpect(status().isOk());
+
+		LocalDate twoDaysAgo = LocalDate.now().minusDays(2);
+		LocalDate yesterday = LocalDate.now().minusDays(1);
+		LocalDate today = LocalDate.now();
+
+		// Visit 1: doctor with specialization -> create response includes doctorSpecialization.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorWithSpecJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Chest tightness",
+					  "diagnosis": "Mild angina evaluation",
+					  "prescriptions": []
+					}
+					""".formatted(twoDaysAgo)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.doctorSpecialization").value("Cardiology"));
+
+		// Visit 2: doctor without specialization -> doctorSpecialization is null.
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorWithoutSpecJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Routine check",
+					  "diagnosis": "Normal exam",
+					  "prescriptions": []
+					}
+					""".formatted(yesterday)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.doctorName").value("Dr. Vikram Mehta"))
+			.andExpect(jsonPath("$.doctorSpecialization").value(nullValue()));
+
+		// Hospital visit list (read by NURSE) returns specialization accurately.
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits?page=0&size=20")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + nurseJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(2)))
+			.andExpect(jsonPath("$.content[0].doctorName").value("Dr. Vikram Mehta"))
+			.andExpect(jsonPath("$.content[0].doctorSpecialization").value(nullValue()))
+			.andExpect(jsonPath("$.content[1].doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.content[1].doctorSpecialization").value("Cardiology"));
+
+		// Remove Dr. Kavya Rao -> patient visit timeline still shows her original specialization.
+		mockMvc.perform(delete("/api/hospitals/" + hospitalId + "/staff/" + firstDoctorStaff.getId())
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt))
+			.andExpect(status().isNoContent());
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits?page=0&size=20")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(2)))
+			.andExpect(jsonPath("$.content[1].doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.content[1].doctorSpecialization").value("Cardiology"));
+
+		// Re-add the same doctor account with a new specialization -> old visit keeps Cardiology, new visit shows Neurology.
+		addStaff(
+			adminJwt,
+			hospitalId,
+			doctorWithSpec.getMobile(),
+			"Dr. Kavya Rao",
+			HospitalRole.DOCTOR,
+			"Neurology"
+		);
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorWithSpecJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Migraine",
+					  "diagnosis": "Episodic migraine",
+					  "prescriptions": []
+					}
+					""".formatted(today)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.doctorSpecialization").value("Neurology"));
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits?page=0&size=20")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(3)))
+			.andExpect(jsonPath("$.content[0].doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.content[0].doctorSpecialization").value("Neurology"))
+			.andExpect(jsonPath("$.content[1].doctorName").value("Dr. Vikram Mehta"))
+			.andExpect(jsonPath("$.content[1].doctorSpecialization").value(nullValue()))
+			.andExpect(jsonPath("$.content[2].doctorName").value("Dr. Kavya Rao"))
+			.andExpect(jsonPath("$.content[2].doctorSpecialization").value("Cardiology"));
+
+		// Neither logs nor audit rows contain doctor, nurse, or patient names.
+		assertThat(output.getAll())
+			.doesNotContain("Dr. Kavya Rao", "Dr. Vikram Mehta", "Nurse Leela", "Suresh Kumar", patient.getMobile());
+	}
+
 	private void createVisit(
 		String doctorJwt,
 		UUID hospitalId,
@@ -945,10 +1092,23 @@ class VisitControllerIntegrationTest {
 		String fullName,
 		HospitalRole role
 	) throws Exception {
+		return addStaff(adminJwt, hospitalId, mobile, fullName, role, null);
+	}
+
+	private HospitalStaff addStaff(
+		String adminJwt,
+		UUID hospitalId,
+		String mobile,
+		String fullName,
+		HospitalRole role,
+		String specialization
+	) throws Exception {
 		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content(objectMapper.writeValueAsString(new AddHospitalStaffRequest(mobile, fullName, role))))
+				.content(objectMapper.writeValueAsString(
+					new AddHospitalStaffRequest(mobile, fullName, role, specialization)
+				)))
 			.andExpect(status().isCreated())
 			.andReturn();
 		UUID staffId = UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());

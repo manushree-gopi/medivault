@@ -13,6 +13,8 @@ export function VisitCard({ visit, showHospitalName = true }) {
   const vitalsChips = formatVitalsChips(visit.vitals);
   const prescriptions = Array.isArray(visit.prescriptions) ? visit.prescriptions : [];
   const isHospitalVerified = !visit.source || visit.source === 'HOSPITAL_VERIFIED';
+  const doctorSpecialization =
+    typeof visit.doctorSpecialization === 'string' ? visit.doctorSpecialization.trim() : '';
 
   return (
     <article
@@ -36,6 +38,9 @@ export function VisitCard({ visit, showHospitalName = true }) {
             {visit.doctorName && (
               <span>
                 Doctor: <span className="font-medium text-slate-800">{visit.doctorName}</span>
+                {doctorSpecialization && (
+                  <span className="text-slate-600"> ({doctorSpecialization})</span>
+                )}
               </span>
             )}
           </div>

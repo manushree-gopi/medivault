@@ -119,6 +119,11 @@ public class HospitalService {
 		HospitalStaff callerStaff = requireActiveAdminOfActiveHospital(accountId, hospitalId, true);
 		Hospital hospital = callerStaff.getHospital();
 
+		String specialization = normalizeOptional(request.specialization());
+		if (specialization != null && request.role() != HospitalRole.DOCTOR) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Specialization is only allowed for DOCTOR");
+		}
+
 		Account targetAccount = accountRepository.findByMobile(request.mobile())
 			.orElseGet(() -> createAccountWithMobile(request.mobile()));
 
@@ -135,6 +140,7 @@ public class HospitalService {
 		staff.setAccount(targetAccount);
 		staff.setFullName(request.fullName().trim());
 		staff.setRole(request.role());
+		staff.setSpecialization(specialization);
 		staff.setStatus(HospitalStaffStatus.ACTIVE);
 
 		try {
@@ -271,11 +277,20 @@ public class HospitalService {
 			staff.getAccount().getId(),
 			staff.getFullName(),
 			staff.getRole(),
+			staff.getSpecialization(),
 			staff.getStatus(),
 			maskMobile(mobile),
 			staff.getCreatedAt(),
 			staff.getRemovedAt()
 		);
+	}
+
+	private static String normalizeOptional(String value) {
+		if (value == null) {
+			return null;
+		}
+		String trimmed = value.trim();
+		return trimmed.isEmpty() ? null : trimmed;
 	}
 
 	private static String maskMobile(String mobile) {

@@ -633,6 +633,235 @@ class HospitalControllerIntegrationTest {
 			.andExpect(status().isBadRequest());
 	}
 
+	@Test
+	void doctorSpecializationIsSavedReturnedInStaffListAndBlankStoredAsNull(CapturedOutput output) throws Exception {
+		Account admin = createAccount("9876543210");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE_ONE);
+		String adminJwt = issueAccessToken(admin);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerHospital(adminJwt, "Spec Hospital", "REG-SP1", "Chennai", "Admin Spec");
+		approveHospital(superAdminJwt, hospitalId);
+
+		// Doctor with specialization (trimmed).
+		MvcResult withSpecResult = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9111111001",
+					  "fullName": "Dr. Kavya Nair",
+					  "role": "DOCTOR",
+					  "specialization": "  Cardiology  "
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.role").value("DOCTOR"))
+			.andExpect(jsonPath("$.specialization").value("Cardiology"))
+			.andReturn();
+		UUID docWithSpecId = UUID.fromString(
+			objectMapper.readTree(withSpecResult.getResponse().getContentAsString()).get("id").asText()
+		);
+		assertThat(hospitalStaffRepository.findById(docWithSpecId).orElseThrow().getSpecialization())
+			.isEqualTo("Cardiology");
+
+		// Doctor without specialization.
+		MvcResult withoutSpecResult = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9111111002",
+					  "fullName": "Dr. Arjun Rao",
+					  "role": "DOCTOR"
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.role").value("DOCTOR"))
+			.andExpect(jsonPath("$.specialization").value(nullValue()))
+			.andReturn();
+		UUID docWithoutSpecId = UUID.fromString(
+			objectMapper.readTree(withoutSpecResult.getResponse().getContentAsString()).get("id").asText()
+		);
+		assertThat(hospitalStaffRepository.findById(docWithoutSpecId).orElseThrow().getSpecialization())
+			.isNull();
+
+		// Doctor with blank specialization -> stored as null.
+		MvcResult blankDocResult = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9111111003",
+					  "fullName": "Dr. Priya Sen",
+					  "role": "DOCTOR",
+					  "specialization": "   "
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.specialization").value(nullValue()))
+			.andReturn();
+		UUID blankDocId = UUID.fromString(
+			objectMapper.readTree(blankDocResult.getResponse().getContentAsString()).get("id").asText()
+		);
+		assertThat(hospitalStaffRepository.findById(blankDocId).orElseThrow().getSpecialization())
+			.isNull();
+
+		// Non-doctor with blank specialization -> allowed and stored as null.
+		MvcResult blankNurseResult = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9111111004",
+					  "fullName": "Nurse Rekha",
+					  "role": "NURSE",
+					  "specialization": "  "
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.role").value("NURSE"))
+			.andExpect(jsonPath("$.specialization").value(nullValue()))
+			.andReturn();
+		UUID blankNurseId = UUID.fromString(
+			objectMapper.readTree(blankNurseResult.getResponse().getContentAsString()).get("id").asText()
+		);
+		assertThat(hospitalStaffRepository.findById(blankNurseId).orElseThrow().getSpecialization())
+			.isNull();
+
+		// Staff list returns specialization (and null when unset).
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(5)))
+			.andExpect(jsonPath("$[0].specialization").value(nullValue()))
+			.andExpect(jsonPath("$[1].fullName").value("Dr. Kavya Nair"))
+			.andExpect(jsonPath("$[1].specialization").value("Cardiology"))
+			.andExpect(jsonPath("$[2].fullName").value("Dr. Arjun Rao"))
+			.andExpect(jsonPath("$[2].specialization").value(nullValue()))
+			.andExpect(jsonPath("$[3].fullName").value("Dr. Priya Sen"))
+			.andExpect(jsonPath("$[3].specialization").value(nullValue()))
+			.andExpect(jsonPath("$[4].fullName").value("Nurse Rekha"))
+			.andExpect(jsonPath("$[4].specialization").value(nullValue()));
+
+		// Logs never contain staff or doctor names or raw mobiles.
+		assertThat(output.getAll())
+			.doesNotContain("Dr. Kavya Nair", "Dr. Arjun Rao", "Dr. Priya Sen", "Nurse Rekha", "Admin Spec")
+			.doesNotContain("9111111001", "9111111002", "9111111003", "9111111004");
+	}
+
+	@Test
+	void nonDoctorWithSpecializationAndOver100CharsReturn400WithoutWeakening404Rules(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account doctorA = createAccount("9876543212");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE_ONE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerHospital(adminAJwt, "Hospital A", "REG-A1", "Delhi", "Admin A");
+		UUID hospitalBId = registerHospital(adminBJwt, "Hospital B", "REG-B1", "Noida", "Admin B");
+		approveHospital(superAdminJwt, hospitalAId);
+		approveHospital(superAdminJwt, hospitalBId);
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "fullName": "Dr. Active Member",
+					  "role": "DOCTOR"
+					}
+					""".formatted(doctorA.getMobile())))
+			.andExpect(status().isCreated());
+
+		// Every non-DOCTOR role with non-blank specialization gets 400 and creates no account or staff row.
+		for (HospitalRole nonDoctorRole : List.of(
+			HospitalRole.NURSE,
+			HospitalRole.FRONT_DESK,
+			HospitalRole.LAB_TECH,
+			HospitalRole.HOSPITAL_ADMIN
+		)) {
+			String unusedMobile = "922222200" + nonDoctorRole.ordinal();
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{
+						  "mobile": "%s",
+						  "fullName": "Non Doctor Staff",
+						  "role": "%s",
+						  "specialization": "Cardiology"
+						}
+						""".formatted(unusedMobile, nonDoctorRole.name())))
+				.andExpect(status().isBadRequest());
+			assertThat(accountRepository.findByMobile(unusedMobile)).isEmpty();
+		}
+
+		// Over 100 characters gets 400 (non-blank and blank > 100).
+		String over100 = "x".repeat(101);
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9222222010",
+					  "fullName": "Dr. Too Long Spec",
+					  "role": "DOCTOR",
+					  "specialization": "%s"
+					}
+					""".formatted(over100)))
+			.andExpect(status().isBadRequest());
+		assertThat(accountRepository.findByMobile("9222222010")).isEmpty();
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9222222011",
+					  "fullName": "Dr. Too Long Blank",
+					  "role": "DOCTOR",
+					  "specialization": "%s"
+					}
+					""".formatted(" ".repeat(101))))
+			.andExpect(status().isBadRequest());
+
+		// Existing 404 isolation and 403 admin rules take precedence over payload checks.
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9222222012",
+					  "fullName": "Stranger Staff",
+					  "role": "NURSE",
+					  "specialization": "Cardiology"
+					}
+					"""))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/staff")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "9222222013",
+					  "fullName": "Non Admin Attempt",
+					  "role": "NURSE",
+					  "specialization": "Cardiology"
+					}
+					"""))
+			.andExpect(status().isForbidden());
+
+		assertThat(output.getAll())
+			.doesNotContain("Non Doctor Staff", "Dr. Too Long Spec", "Dr. Too Long Blank", "Stranger Staff", "Non Admin Attempt", "Dr. Active Member");
+	}
+
 	private UUID registerHospital(
 		String jwt,
 		String name,

@@ -283,6 +283,7 @@ public class VisitService {
 			visit.getHospital().getName(),
 			visit.getProfile().getId(),
 			visit.getDoctorStaff().getFullName(),
+			visit.getDoctorStaff().getSpecialization(),
 			visit.getVisitDate(),
 			visit.getChiefComplaint(),
 			visit.getDiagnosis(),
