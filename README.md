@@ -8,6 +8,7 @@ MediVault is a consent-based family health-records prototype for India, built wi
 - Web: https://medivault-web-svab.onrender.com
 - API health: https://medivault-api-pdnr.onrender.com/actuator/health
 - Runs on free tiers, so the first request after inactivity can take up to a minute while the services and the database wake up.
+- Every page displays the demo footer: `Demo environment · Fictional data only · Not medical advice`.
 
 ## What Works Today
 
@@ -18,6 +19,8 @@ MediVault is a consent-based family health-records prototype for India, built wi
 - Hospital staff roles (`HOSPITAL_ADMIN`, `FRONT_DESK`, `DOCTOR`, `NURSE`, `LAB_TECH`)
 - Front desk creates an `UNCLAIMED` patient profile and receives an `MV-ID`
 - Patient claims the profile with `MV-ID` + mobile + date of birth + demo Aadhaar (when recorded), with lockout protection after 5 wrong tries
+- Immutable hospital visits and prescriptions with vitals validation and a patient timeline
+- Startup access-token refresh with a waking-server Retry prompt on temporary errors
 - Append-only audit log
 
 ## Try It in 2 Minutes
@@ -26,6 +29,33 @@ MediVault is a consent-based family health-records prototype for India, built wi
 2. **Approve the hospital:** Sign in as the super admin (the super admin mobile number is set privately on the server), open `/admin/hospitals`, and approve the hospital.
 3. **Add a patient as front desk:** Sign back in as the hospital admin, open the approved hospital, and optionally add a `FRONT_DESK` staff member on the **Staff** tab (or create the patient as `HOSPITAL_ADMIN`). Open the **Add patient** tab, enter fictional patient details (and an optional 12-digit demo Aadhaar starting with `0`), and copy the generated `MV-ID`.
 4. **Claim the profile as the patient:** Log out, sign in with the patient's mobile number, open **Claim profile** (`/claim`), and enter the `MV-ID`, date of birth, and demo Aadhaar (if recorded).
+
+## Visits and Prescriptions
+
+- Only an active `DOCTOR` at an active hospital can create a visit for a linked patient.
+- `DOCTOR` and `NURSE` staff at that linked hospital can read the hospital's visits for the patient.
+- Visits and prescriptions are immutable (no update or delete endpoints).
+- Optional vitals are validated against plausible ranges (BP systolic `50–260`, BP diastolic `30–160`, pulse `20–250`, temperature `30.0–45.0` °C, weight `1.0–400.0` kg, SpO2 `50–100`%).
+- Each visit supports up to 20 medicines (`prescriptions`).
+- The patient timeline displays visits from all linked hospitals with a `Hospital verified` badge.
+
+## Hospital Role Rules
+
+| Role | Create patients | List hospital patients (name & MV-ID only) | Read hospital visits | Create visits |
+| --- | --- | --- | --- | --- |
+| `HOSPITAL_ADMIN` | Yes | Yes (plus manage staff) | No (`404`) | No (`404`) |
+| `FRONT_DESK` | Yes | Yes | No (`404`) | No (`404`) |
+| `DOCTOR` | No (`404`) | Yes | Yes | Yes |
+| `NURSE` | No (`404`) | Yes | Yes | No (`404`) |
+| `LAB_TECH` | No (`404`) | No (`404`) | No (`404`) | No (`404`) |
+
+Anyone without access (wrong role, inactive staff or hospital, unlinked patient, or non-member) receives `404` instead of `403` so profile and hospital existence is never leaked.
+
+## Session Handling
+
+- When the app starts without an in-memory access token but with a stored refresh token, it refreshes the access token once using a single shared in-flight refresh request so concurrent calls never reuse rotated tokens.
+- If the refresh token is rejected (`400`, `401`, or `403`), tokens are cleared and the user is signed out.
+- On `429`, `5xx`, or network errors, the app keeps the session and shows `"Server is waking up. Please try again."` with a **Retry** button.
 
 ## Security Notes
 
@@ -39,7 +69,14 @@ MediVault is a consent-based family health-records prototype for India, built wi
 ## Tech Stack
 
 - **Current:** Java 21, Spring Boot 3, Spring Security, PostgreSQL, Flyway, React, Vite, Tailwind, Docker, GitHub Actions, Testcontainers, Vitest, Render, Neon
-- **Planned:** family access sharing, emergency QR, visits and prescriptions, document upload, AI summaries
+- **Planned:** family access sharing, emergency QR, document upload, AI summaries
+
+## Testing and CI
+
+- **Automated tests:** 73 backend tests (JUnit 5 + Testcontainers) and 61 frontend tests (Vitest + React Testing Library).
+- **CI (`.github/workflows/ci.yml`):** Runs on pushes to `main` and on pull requests with two jobs:
+  - `build`: builds and verifies the backend using `./mvnw -B verify` (Java 21).
+  - `frontend`: runs `npm ci`, `npm test`, and `npm run build` in `frontend/` (Node 24).
 
 ## Run Locally
 
@@ -77,6 +114,7 @@ npm run dev
 - Demo OTP shown on screen instead of real SMS delivery
 - No real Aadhaar or UIDAI verification (demo Aadhaar numbers start with `0`)
 - Hospital registration numbers are not verified
-- Free-tier services and database sleep after inactivity
+- Free-tier services and database sleep after inactivity and return `502` while waking up
+- Neon runs PostgreSQL 18 while Flyway's tested version is older (logs a `WARN` at startup)
 - Demo mode lets anyone log in with any 10-digit mobile number, so do not enter real personal or medical data
 - Not medical advice
