@@ -32,7 +32,9 @@ A patient claims a hospital-created profile in the app using its MV-ID plus the 
 Hospitals create `UNCLAIMED` profiles first (Module A), patients claim them (Module B), and hospitals then add visits and treatments (Module C). Hospital staff log in with mobile + OTP like everyone else and link to a hospital through a `hospital_staff` table.
 
 ## 11. Family access
-The owner can share a profile with any mobile number (parents, guardian, or anyone) using three separate permissions: View, Download (default off), and Emergency QR. Only `OWNER` and `GUARDIAN` can grant access, revoking takes effect on the very next request, and every view, grant, and revoke is written to an audit log.
+The owner can share a profile with any mobile number (parents, guardian, or anyone); when sharing, the owner picks three separate checkboxes: View (ticked by default), Download (unticked), and Emergency QR (unticked), and can change them later. Without View, visits are not readable, while Emergency QR permission still allows creating an Emergency Summary QR. Only `OWNER` and `GUARDIAN` can grant access, and access is one direction only: the person whose records they are does the sharing. A new share gets role `FAMILY`; how `GUARDIAN` is assigned is not decided yet.
+
+A share starts as `PENDING` and gives no access until the invited person logs in and accepts it. If the mobile has no account, one is created at share time, and the response must be the same whether or not the account existed. The owner can cancel a pending invite and revoke accepted access, revoking takes effect on the very next request, and every view, grant, and revoke is written to an audit log.
 
 ## 12. Emergency QR
 Anyone with Emergency QR permission can create a QR for a doctor even when the owner cannot (such as after an accident), showing only an Emergency Summary. Each link expires in 20 minutes without extension, a profile allows at most 3 active links, owner and family are notified on every scan, and doctor and hospital names are self-declared rather than verified.
