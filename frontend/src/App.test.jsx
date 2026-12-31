@@ -511,6 +511,12 @@ describe('MediVault routing and protected pages', () => {
       if (url === '/api/profiles/claimable') {
         return Promise.resolve(jsonResponse(200, []));
       }
+      if (url === '/api/access/invites') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/access') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
       if (url === '/api/hospitals/mine') {
         return Promise.resolve(jsonResponse(200, []));
       }

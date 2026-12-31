@@ -24,12 +24,18 @@ export function ProfileVisitsTimeline({ profileId }) {
   return (
     <section aria-label="Visits" className="space-y-4">
       <h2 className="text-lg font-semibold text-slate-900">Visits</h2>
-      <VisitList
-        visitsQuery={visitsQuery}
-        page={page}
-        onPageChange={(nextPage) => setPagination({ profileId, page: nextPage })}
-        showHospitalName
-      />
+      {visitsQuery.isError && visitsQuery.error?.status === 404 ? (
+        <div className="rounded-xl border border-slate-200 bg-white p-6 text-sm text-slate-700 shadow-sm">
+          You do not have permission to view visits.
+        </div>
+      ) : (
+        <VisitList
+          visitsQuery={visitsQuery}
+          page={page}
+          onPageChange={(nextPage) => setPagination({ profileId, page: nextPage })}
+          showHospitalName
+        />
+      )}
     </section>
   );
 }
