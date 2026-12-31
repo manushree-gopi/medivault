@@ -20,6 +20,7 @@ MediVault is a consent-based family health-records prototype for India, built wi
 - Front desk creates an `UNCLAIMED` patient profile and receives an `MV-ID`
 - Patient claims the profile with `MV-ID` + mobile + date of birth + demo Aadhaar (when recorded), with lockout protection after 5 wrong tries
 - Immutable hospital visits and prescriptions with vitals validation and a patient timeline
+- Family access sharing by mobile number with pending invites, permission controls, and immediate revoke
 - Startup access-token refresh with a waking-server Retry prompt on temporary errors
 - Append-only audit log
 
@@ -51,6 +52,16 @@ MediVault is a consent-based family health-records prototype for India, built wi
 
 Anyone without access (wrong role, inactive staff or hospital, unlinked patient, or non-member) receives `404` instead of `403` so profile and hospital existence is never leaked.
 
+## Family Access
+
+- Only an active `OWNER` or `GUARDIAN` can share a profile, view its access list, update permissions, cancel a pending invite, or revoke active access (other roles and strangers receive `404`; the `OWNER` grant cannot be modified or removed).
+- Sharing sends an invite to a 10-digit mobile number with role `FAMILY` and status `PENDING` (creating an account behind the scenes if the mobile is not registered yet, without revealing whether one existed).
+- A `PENDING` invite grants no profile or visit access until the invited account logs in and clicks **Accept**; **Decline** revokes the invite so it can be re-shared later.
+- Each share has three permissions—**View** (checked by default), **Download** (unchecked), and **Emergency QR** (unchecked)—which can be changed later on non-`OWNER` grants.
+- Managers can **Cancel** a `PENDING` invite or **Revoke** an `ACTIVE` grant; revocation takes effect on the very next request (`404`), and share, accept, decline, permission update, cancel, and revoke events are written to the append-only audit log.
+- `FAMILY` (and `VIEWER`) members do not see masked Aadhaar (`aadhaarMasked` is `null` and the Masked Aadhaar row is hidden in the UI; only `OWNER` and `GUARDIAN` see it).
+- Active non-`OWNER` members without **View** permission still see the profile card, but reading visits returns `404`.
+
 ## Session Handling
 
 - When the app starts without an in-memory access token but with a stored refresh token, it refreshes the access token once using a single shared in-flight refresh request so concurrent calls never reuse rotated tokens.
@@ -69,11 +80,11 @@ Anyone without access (wrong role, inactive staff or hospital, unlinked patient,
 ## Tech Stack
 
 - **Current:** Java 21, Spring Boot 3, Spring Security, PostgreSQL, Flyway, React, Vite, Tailwind, Docker, GitHub Actions, Testcontainers, Vitest, Render, Neon
-- **Planned:** family access sharing, emergency QR, document upload, AI summaries
+- **Planned:** emergency QR, document upload, AI summaries
 
 ## Testing and CI
 
-- **Automated tests:** 78 backend tests (JUnit 5 + Testcontainers) and 68 frontend tests (Vitest + React Testing Library).
+- **Automated tests:** 89 backend tests (JUnit 5 + Testcontainers) and 74 frontend tests (Vitest + React Testing Library).
 - **CI (`.github/workflows/ci.yml`):** Runs on pushes to `main` and on pull requests with two jobs:
   - `build`: builds and verifies the backend using `./mvnw -B verify` (Java 21).
   - `frontend`: runs `npm ci`, `npm test`, and `npm run build` in `frontend/` (Node 24).
@@ -116,6 +127,11 @@ npm run dev
 - Hospital registration numbers are not verified
 - Doctor specializations are self-declared and unverified
 - Doctor specialization cannot be edited for an existing staff member; they must be removed and added again, and old visits keep the old value
+- `Download` and `Emergency QR` permissions are saved on access grants, but those features are not enforced or built yet
+- Sharing a profile has no rate limit
+- The family access list shows only masked mobile numbers (no names or full mobile numbers)
+- There is no way yet to make someone a `GUARDIAN` (all shares receive role `FAMILY`)
+- A pending invite shows the profile's full name to the invited mobile number before acceptance, so a mistyped mobile number reveals that name
 - Free-tier services and database sleep after inactivity and return `502` while waking up
 - Neon runs PostgreSQL 18 while Flyway's tested version is older (logs a `WARN` at startup)
 - Demo mode lets anyone log in with any 10-digit mobile number, so do not enter real personal or medical data
