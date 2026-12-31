@@ -41,6 +41,12 @@ public class ProfileAccess {
 	@Column(nullable = false, length = 20)
 	private AccessRole role;
 
+	@Column(name = "can_view", nullable = false)
+	private boolean canView = true;
+
+	@Column(name = "can_download", nullable = false)
+	private boolean canDownload = false;
+
 	@Column(name = "can_generate_qr", nullable = false)
 	private boolean canGenerateQr = false;
 
@@ -101,6 +107,22 @@ public class ProfileAccess {
 
 	public void setRole(AccessRole role) {
 		this.role = role;
+	}
+
+	public boolean isCanView() {
+		return canView;
+	}
+
+	public void setCanView(boolean canView) {
+		this.canView = canView;
+	}
+
+	public boolean isCanDownload() {
+		return canDownload;
+	}
+
+	public void setCanDownload(boolean canDownload) {
+		this.canDownload = canDownload;
 	}
 
 	public boolean isCanGenerateQr() {

@@ -173,6 +173,8 @@ class ProfileControllerIntegrationTest {
 		ProfileAccess ownerGrant = grants.get(0);
 		assertThat(ownerGrant.getAccount().getId()).isEqualTo(caller.getId());
 		assertThat(ownerGrant.getRole()).isEqualTo(AccessRole.OWNER);
+		assertThat(ownerGrant.isCanView()).isTrue();
+		assertThat(ownerGrant.isCanDownload()).isTrue();
 		assertThat(ownerGrant.isCanGenerateQr()).isTrue();
 		assertThat(ownerGrant.getStatus()).isEqualTo(AccessStatus.ACTIVE);
 
@@ -299,6 +301,69 @@ class ProfileControllerIntegrationTest {
 		mockMvc.perform(get("/api/profiles/" + profileId)
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwtB))
 			.andExpect(status().isNotFound());
+	}
+
+	@Test
+	void pendingAccessIsExcludedFromProfileListAndReturns404OnDetails() throws Exception {
+		Account owner = createAccount("9876543210");
+		Account invited = createAccount("9876543211");
+		String ownerJwt = issueAccessToken(owner);
+		String invitedJwt = issueAccessToken(invited);
+
+		MvcResult createResult = mockMvc.perform(post("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Meera Nair",
+					  "dob": "1991-06-10",
+					  "gender": "FEMALE"
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andReturn();
+
+		UUID profileId = UUID.fromString(
+			objectMapper.readTree(createResult.getResponse().getContentAsString()).get("id").asText()
+		);
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+
+		ProfileAccess pending = new ProfileAccess();
+		pending.setProfile(profile);
+		pending.setAccount(invited);
+		pending.setRole(AccessRole.FAMILY);
+		pending.setCanView(true);
+		pending.setStatus(AccessStatus.PENDING);
+		pending.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(pending);
+
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + invitedJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(0)));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + invitedJwt))
+			.andExpect(status().isNotFound());
+
+		// Active access (even with canView=false, e.g. QR-only) is visible in profile list and details.
+		pending.setStatus(AccessStatus.ACTIVE);
+		pending.setCanView(false);
+		pending.setCanGenerateQr(true);
+		profileAccessRepository.saveAndFlush(pending);
+
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + invitedJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].id").value(profileId.toString()))
+			.andExpect(jsonPath("$[0].role").value("FAMILY"));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + invitedJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(profileId.toString()))
+			.andExpect(jsonPath("$.role").value("FAMILY"));
 	}
 
 	@Test

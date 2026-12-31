@@ -223,6 +223,8 @@ public class ProfileService {
 		access.setProfile(profile);
 		access.setAccount(owner);
 		access.setRole(AccessRole.OWNER);
+		access.setCanView(true);
+		access.setCanDownload(true);
 		access.setCanGenerateQr(true);
 		access.setStatus(AccessStatus.ACTIVE);
 		access.setGrantedByAccount(owner);
