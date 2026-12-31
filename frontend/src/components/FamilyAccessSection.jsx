@@ -9,6 +9,23 @@ import {
 import { validateMobile } from '../validation.js';
 import { StatusBadge } from './StatusBadge.jsx';
 
+const SHARE_RELATIONS = [
+  { value: 'FATHER', label: 'Father' },
+  { value: 'MOTHER', label: 'Mother' },
+  { value: 'SPOUSE', label: 'Spouse' },
+  { value: 'SON', label: 'Son' },
+  { value: 'DAUGHTER', label: 'Daughter' },
+  { value: 'BROTHER', label: 'Brother' },
+  { value: 'SISTER', label: 'Sister' },
+  { value: 'OTHER', label: 'Other' },
+];
+
+const SHARE_RELATION_LABELS = Object.fromEntries(
+  SHARE_RELATIONS.map((option) => [option.value, option.label]),
+);
+
+const MAX_SHARED_NAME_LENGTH = 100;
+
 const PERMISSION_OPTIONS = [
   { key: 'canView', label: 'View' },
   { key: 'canDownload', label: 'Download' },
@@ -20,6 +37,28 @@ const INITIAL_PERMISSIONS = {
   canDownload: false,
   canGenerateQr: false,
 };
+
+function formatShareRelation(relation) {
+  if (typeof relation !== 'string') {
+    return null;
+  }
+  const normalized = relation.trim().toUpperCase();
+  if (!normalized) {
+    return null;
+  }
+  return SHARE_RELATION_LABELS[normalized] ?? `${normalized[0]}${normalized.slice(1).toLowerCase()}`;
+}
+
+function buildShareGrantDisplay(grant) {
+  const name = typeof grant?.sharedName === 'string' ? grant.sharedName.trim() : '';
+  const relation = formatShareRelation(grant?.sharedRelation);
+  const mobileMasked = typeof grant?.mobileMasked === 'string' ? grant.mobileMasked.trim() : '';
+  const labelParts = [name, relation].filter(Boolean);
+  return {
+    text: [...labelParts, mobileMasked].filter(Boolean).join(' \u00b7 '),
+    hasLabels: labelParts.length > 0,
+  };
+}
 
 function formatShareError(error) {
   if (error?.status === 400) {
@@ -54,8 +93,11 @@ export function FamilyAccessSection({ profileId }) {
   const queryClient = useQueryClient();
 
   const [mobile, setMobile] = useState('');
+  const [sharedName, setSharedName] = useState('');
+  const [sharedRelation, setSharedRelation] = useState('');
   const [permissions, setPermissions] = useState(INITIAL_PERMISSIONS);
   const [mobileError, setMobileError] = useState('');
+  const [nameError, setNameError] = useState('');
   const [shareError, setShareError] = useState('');
   const [grantError, setGrantError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
@@ -85,21 +127,39 @@ export function FamilyAccessSection({ profileId }) {
       required: true,
       label: 'Mobile number',
     });
-    if (validationError) {
+    const trimmedName = sharedName.trim();
+    const sharedNameError =
+      trimmedName.length > MAX_SHARED_NAME_LENGTH
+        ? `Name must be at most ${MAX_SHARED_NAME_LENGTH} characters.`
+        : '';
+
+    if (validationError || sharedNameError) {
       setMobileError(validationError);
+      setNameError(sharedNameError);
       return;
     }
 
     setMobileError('');
+    setNameError('');
     setIsSharing(true);
     try {
-      await shareProfileAccess(profileId, {
+      const payload = {
         mobile: mobile.trim(),
         canView: permissions.canView,
         canDownload: permissions.canDownload,
         canGenerateQr: permissions.canGenerateQr,
-      });
+      };
+      if (trimmedName) {
+        payload.sharedName = trimmedName;
+      }
+      if (sharedRelation) {
+        payload.sharedRelation = sharedRelation;
+      }
+
+      await shareProfileAccess(profileId, payload);
       setMobile('');
+      setSharedName('');
+      setSharedRelation('');
       setPermissions(INITIAL_PERMISSIONS);
       setStatusMessage('Invite sent.');
       await queryClient.invalidateQueries({ queryKey: ['profileAccess', profileId] });
@@ -207,6 +267,50 @@ export function FamilyAccessSection({ profileId }) {
           {mobileError && <p className="mt-1 text-xs text-red-700">{mobileError}</p>}
         </div>
 
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <div className="min-w-0">
+            <label htmlFor="share-name" className="block text-sm font-medium text-slate-700">
+              Name
+            </label>
+            <input
+              id="share-name"
+              name="sharedName"
+              type="text"
+              maxLength={MAX_SHARED_NAME_LENGTH}
+              placeholder="Optional"
+              value={sharedName}
+              onChange={(event) => {
+                setSharedName(event.target.value);
+                if (nameError) {
+                  setNameError('');
+                }
+              }}
+              className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+            />
+            {nameError && <p className="mt-1 text-xs text-red-700">{nameError}</p>}
+          </div>
+
+          <div className="min-w-0">
+            <label htmlFor="share-relation" className="block text-sm font-medium text-slate-700">
+              Relation
+            </label>
+            <select
+              id="share-relation"
+              name="sharedRelation"
+              value={sharedRelation}
+              onChange={(event) => setSharedRelation(event.target.value)}
+              className="mt-1 w-full min-w-0 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+            >
+              <option value="">Select relation (optional)</option>
+              {SHARE_RELATIONS.map((option) => (
+                <option key={option.value} value={option.value}>
+                  {option.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
         <fieldset className="space-y-2">
           <legend className="text-sm font-medium text-slate-700">Permissions</legend>
           <div className="flex flex-wrap gap-x-5 gap-y-2">
@@ -291,15 +395,20 @@ export function FamilyAccessSection({ profileId }) {
             const isBusy = busyGrantId === grant.id;
             const isConfirming = confirmGrantId === grant.id;
             const isPending = grant.status === 'PENDING';
+            const grantDisplay = buildShareGrantDisplay(grant);
 
             return (
-              <li key={grant.id} className="flex flex-col gap-3 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="font-mono text-sm font-medium text-slate-900">
-                      {grant.mobileMasked}
+              <li key={grant.id} className="flex min-w-0 flex-col gap-3 p-4">
+                <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 sm:items-center">
+                  <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                    <span
+                      className={`min-w-0 max-w-full wrap-anywhere text-sm font-medium text-slate-900${
+                        grantDisplay.hasLabels ? '' : ' font-mono'
+                      }`}
+                    >
+                      {grantDisplay.text}
                     </span>
-                    <span className="rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800">
+                    <span className="shrink-0 rounded-full bg-teal-50 px-2.5 py-0.5 text-xs font-medium text-teal-800">
                       {grant.role}
                     </span>
                   </div>
