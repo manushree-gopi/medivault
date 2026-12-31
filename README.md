@@ -73,7 +73,7 @@ Anyone without access (wrong role, inactive staff or hospital, unlinked patient,
 
 ## Testing and CI
 
-- **Automated tests:** 74 backend tests (JUnit 5 + Testcontainers) and 66 frontend tests (Vitest + React Testing Library).
+- **Automated tests:** 78 backend tests (JUnit 5 + Testcontainers) and 68 frontend tests (Vitest + React Testing Library).
 - **CI (`.github/workflows/ci.yml`):** Runs on pushes to `main` and on pull requests with two jobs:
   - `build`: builds and verifies the backend using `./mvnw -B verify` (Java 21).
   - `frontend`: runs `npm ci`, `npm test`, and `npm run build` in `frontend/` (Node 24).
@@ -114,6 +114,8 @@ npm run dev
 - Demo OTP shown on screen instead of real SMS delivery
 - No real Aadhaar or UIDAI verification (demo Aadhaar numbers start with `0`)
 - Hospital registration numbers are not verified
+- Doctor specializations are self-declared and unverified
+- Doctor specialization cannot be edited for an existing staff member; they must be removed and added again, and old visits keep the old value
 - Free-tier services and database sleep after inactivity and return `502` while waking up
 - Neon runs PostgreSQL 18 while Flyway's tested version is older (logs a `WARN` at startup)
 - Demo mode lets anyone log in with any 10-digit mobile number, so do not enter real personal or medical data

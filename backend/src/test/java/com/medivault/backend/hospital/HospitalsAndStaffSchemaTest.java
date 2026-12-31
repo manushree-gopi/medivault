@@ -22,6 +22,7 @@ import org.testcontainers.utility.DockerImageName;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -239,6 +240,100 @@ class HospitalsAndStaffSchemaTest {
 		validProfile.setCreatedByHospitalId(hospital.getId());
 		validProfile = profileRepository.saveAndFlush(validProfile);
 		assertThat(validProfile.getCreatedByHospitalId()).isEqualTo(hospital.getId());
+	}
+
+	@Test
+	void migrationV7AddsNullableSpecializationColumnAndEnforcesConstraints() {
+		Integer v7Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '7' AND success = true",
+			Integer.class
+		);
+		assertThat(v7Applied).isEqualTo(1);
+
+		Map<String, Object> column = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, character_maximum_length
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'hospital_staff'
+				  AND column_name = 'specialization'
+				"""
+		);
+		assertThat(column.get("is_nullable")).isEqualTo("YES");
+		assertThat(((Number) column.get("character_maximum_length")).intValue()).isEqualTo(100);
+
+		Account doctorAccount = new Account();
+		doctorAccount.setMobile("9876543210");
+		doctorAccount = accountRepository.saveAndFlush(doctorAccount);
+
+		Account nurseAccount = new Account();
+		nurseAccount.setMobile("9876543211");
+		nurseAccount = accountRepository.saveAndFlush(nurseAccount);
+
+		Account existingRowAccount = new Account();
+		existingRowAccount.setMobile("9876543212");
+		existingRowAccount = accountRepository.saveAndFlush(existingRowAccount);
+
+		Hospital hospital = new Hospital();
+		hospital.setName("Sunrise Clinic");
+		hospital.setRegistrationNumber("MH-REG-007");
+		hospital.setCity("Pune");
+		hospital.setCreatedByAccount(doctorAccount);
+		hospital = hospitalRepository.saveAndFlush(hospital);
+
+		UUID hospitalId = hospital.getId();
+		UUID nurseAccountId = nurseAccount.getId();
+
+		// Null specialization stays valid (equivalent to pre-V7 rows).
+		jdbcTemplate.update(
+			"""
+				INSERT INTO hospital_staff (hospital_id, account_id, full_name, role, status)
+				VALUES (?, ?, 'Legacy Staff', 'FRONT_DESK', 'ACTIVE')
+				""",
+			hospitalId,
+			existingRowAccount.getId()
+		);
+
+		// Doctor with specialization persists cleanly.
+		HospitalStaff doctor = new HospitalStaff();
+		doctor.setHospital(hospital);
+		doctor.setAccount(doctorAccount);
+		doctor.setFullName("Dr. Kavya");
+		doctor.setRole(HospitalRole.DOCTOR);
+		doctor.setSpecialization("Cardiology");
+		doctor = hospitalStaffRepository.saveAndFlush(doctor);
+		assertThat(hospitalStaffRepository.findById(doctor.getId()).orElseThrow().getSpecialization())
+			.isEqualTo("Cardiology");
+
+		// Over 100 chars, blank values, and non-doctor specializations are rejected at DB level.
+		String over100 = "a".repeat(101);
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO hospital_staff (hospital_id, account_id, full_name, role, specialization, status)
+				VALUES (?, ?, 'Dr. Long', 'DOCTOR', ?, 'ACTIVE')
+				""",
+			hospitalId,
+			nurseAccountId,
+			over100
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO hospital_staff (hospital_id, account_id, full_name, role, specialization, status)
+				VALUES (?, ?, 'Dr. Blank', 'DOCTOR', '   ', 'ACTIVE')
+				""",
+			hospitalId,
+			nurseAccountId
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"""
+				INSERT INTO hospital_staff (hospital_id, account_id, full_name, role, specialization, status)
+				VALUES (?, ?, 'Nurse Spec', 'NURSE', 'Cardiology', 'ACTIVE')
+				""",
+			hospitalId,
+			nurseAccountId
+		)).isInstanceOf(DataIntegrityViolationException.class);
 	}
 
 }

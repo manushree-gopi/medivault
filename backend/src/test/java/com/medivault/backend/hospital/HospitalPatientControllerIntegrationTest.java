@@ -885,7 +885,7 @@ class HospitalPatientControllerIntegrationTest {
 		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/staff")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
 				.contentType(MediaType.APPLICATION_JSON)
-				.content(objectMapper.writeValueAsString(new AddHospitalStaffRequest(mobile, fullName, role))))
+				.content(objectMapper.writeValueAsString(new AddHospitalStaffRequest(mobile, fullName, role, null))))
 			.andExpect(status().isCreated())
 			.andReturn();
 		UUID staffId = UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());

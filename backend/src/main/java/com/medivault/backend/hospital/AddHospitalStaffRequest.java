@@ -7,7 +7,7 @@ import jakarta.validation.constraints.Size;
 
 /**
  * Validated request DTO for adding an active staff member to an active hospital.
- * Requires a 10-digit mobile number, staff full name, and hospital role.
+ * Requires a 10-digit mobile number, staff full name, hospital role, and optional doctor specialization.
  */
 public record AddHospitalStaffRequest(
 	@NotBlank(message = "Mobile number is required")
@@ -19,7 +19,10 @@ public record AddHospitalStaffRequest(
 	String fullName,
 
 	@NotNull(message = "Role is required")
-	HospitalRole role
+	HospitalRole role,
+
+	@Size(max = 100, message = "Specialization must be at most 100 characters")
+	String specialization
 ) {
 
 	@Override

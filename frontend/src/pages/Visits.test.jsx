@@ -785,4 +785,87 @@ describe('Visits UI', () => {
     expect(await screen.findByText(/no profiles yet/i)).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Visits' })).not.toBeInTheDocument();
   });
+
+  it('shows doctor specialization next to the doctor name on visit cards and renders cleanly without it', async () => {
+    setTokens('access-1', 'refresh-1');
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-1111AAAA',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: null,
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, {
+            content: [
+              {
+                id: 'v-with-spec',
+                hospitalId: 'h-1',
+                hospitalName: 'City Care Hospital',
+                profileId: 'prof-1',
+                doctorName: 'Dr. Kavya',
+                doctorSpecialization: 'Cardiology',
+                visitDate: '2026-12-24',
+                chiefComplaint: 'Chest pain',
+                diagnosis: 'Observation',
+                advice: null,
+                vitals: null,
+                prescriptions: [],
+                source: 'HOSPITAL_VERIFIED',
+                createdAt: '2026-12-24T10:00:00Z',
+              },
+              {
+                id: 'v-without-spec',
+                hospitalId: 'h-1',
+                hospitalName: 'City Care Hospital',
+                profileId: 'prof-1',
+                doctorName: 'Dr. Vikram',
+                doctorSpecialization: null,
+                visitDate: '2026-12-20',
+                chiefComplaint: 'Fever',
+                diagnosis: 'Viral illness',
+                advice: null,
+                vitals: null,
+                prescriptions: [],
+                source: 'HOSPITAL_VERIFIED',
+                createdAt: '2026-12-20T10:00:00Z',
+              },
+            ],
+            page: 0,
+            size: 10,
+            totalElements: 2,
+            totalPages: 1,
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const withSpecCard = await screen.findByRole('article', { name: 'Visit on 24 Dec 2026' });
+    const drKavyaNode = within(withSpecCard).getByText('Dr. Kavya');
+    expect(drKavyaNode.parentElement).toHaveTextContent('Doctor: Dr. Kavya (Cardiology)');
+
+    const withoutSpecCard = screen.getByRole('article', { name: 'Visit on 20 Dec 2026' });
+    const drVikramNode = within(withoutSpecCard).getByText('Dr. Vikram');
+    expect(drVikramNode.parentElement).toHaveTextContent(/^Doctor: Dr\. Vikram$/);
+    expect(within(withoutSpecCard).queryByText(/\(\)/)).not.toBeInTheDocument();
+  });
 });

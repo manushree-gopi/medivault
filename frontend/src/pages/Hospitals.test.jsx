@@ -1019,4 +1019,135 @@ describe('Hospital and admin screens', () => {
     });
     expect(within(user2Nav).queryByRole('link', { name: 'Hospital' })).not.toBeInTheDocument();
   });
+
+  it('shows the specialization dropdown only for DOCTOR, makes it optional, and displays it on the staff list', async () => {
+    setTokens('access-1', 'refresh-1');
+    const postPayloads = [];
+    let staff = [
+      {
+        id: 's-admin',
+        hospitalId: 'h-1',
+        accountId: 'acc-1',
+        fullName: 'Meenakshi Admin',
+        role: 'HOSPITAL_ADMIN',
+        specialization: null,
+        status: 'ACTIVE',
+        mobileMasked: 'XXXXXX1111',
+        createdAt: '2026-12-20T09:00:00Z',
+        removedAt: null,
+      },
+    ];
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/hospitals/mine') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'h-1',
+              name: 'City Care Hospital',
+              registrationNumber: 'REG-1001',
+              city: 'Bengaluru',
+              status: 'ACTIVE',
+              role: 'HOSPITAL_ADMIN',
+              createdAt: '2026-12-20T09:00:00Z',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/hospitals/h-1/patients?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      if (url === '/api/hospitals/h-1/staff' && (!init || !init.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse(200, staff));
+      }
+      if (url === '/api/hospitals/h-1/staff' && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        postPayloads.push(body);
+        const added = {
+          id: `s-${staff.length + 1}`,
+          hospitalId: 'h-1',
+          accountId: `acc-${staff.length + 1}`,
+          fullName: body.fullName,
+          role: body.role,
+          specialization: body.specialization ?? null,
+          status: 'ACTIVE',
+          mobileMasked: `XXXXXX${body.mobile.slice(-4)}`,
+          createdAt: '2026-12-24T09:00:00Z',
+          removedAt: null,
+        };
+        staff = [...staff, added];
+        return Promise.resolve(jsonResponse(201, added));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/hospitals/h-1');
+
+    fireEvent.click(await screen.findByRole('tab', { name: 'Staff' }));
+    expect(await screen.findByText('Meenakshi Admin')).toBeInTheDocument();
+
+    const roleSelect = screen.getByLabelText(/^role$/i);
+    expect(screen.queryByLabelText(/specialization/i)).not.toBeInTheDocument();
+
+    for (const nonDoctorRole of ['FRONT_DESK', 'NURSE', 'LAB_TECH', 'HOSPITAL_ADMIN']) {
+      fireEvent.change(roleSelect, { target: { value: nonDoctorRole } });
+      expect(screen.queryByLabelText(/specialization/i)).not.toBeInTheDocument();
+    }
+
+    fireEvent.change(roleSelect, { target: { value: 'DOCTOR' } });
+    const specSelect = screen.getByLabelText(/specialization/i);
+    expect(specSelect).toBeInTheDocument();
+    expect(specSelect).toHaveValue('');
+
+    fireEvent.change(specSelect, { target: { value: 'Cardiology' } });
+    expect(specSelect).toHaveValue('Cardiology');
+
+    // Switching away from DOCTOR hides and resets the specialization selection.
+    fireEvent.change(roleSelect, { target: { value: 'NURSE' } });
+    expect(screen.queryByLabelText(/specialization/i)).not.toBeInTheDocument();
+
+    fireEvent.change(roleSelect, { target: { value: 'DOCTOR' } });
+    expect(screen.getByLabelText(/specialization/i)).toHaveValue('');
+
+    // Add doctor with specialization.
+    fireEvent.change(screen.getByLabelText(/^mobile$/i), { target: { value: '9876542222' } });
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'Dr. Kavya' } });
+    fireEvent.change(screen.getByLabelText(/specialization/i), { target: { value: 'Cardiology' } });
+    fireEvent.click(screen.getByRole('button', { name: /add staff/i }));
+
+    expect(await screen.findByText('Dr. Kavya')).toBeInTheDocument();
+    const kavyaRow = screen.getByText('Dr. Kavya').closest('li');
+    expect(within(kavyaRow).getByText(/DOCTOR · Cardiology ·/)).toBeInTheDocument();
+
+    // Add doctor without specialization (optional).
+    fireEvent.change(screen.getByLabelText(/^mobile$/i), { target: { value: '9876543333' } });
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: 'Dr. Arjun' } });
+    fireEvent.change(screen.getByLabelText(/^role$/i), { target: { value: 'DOCTOR' } });
+    fireEvent.click(screen.getByRole('button', { name: /add staff/i }));
+
+    expect(await screen.findByText('Dr. Arjun')).toBeInTheDocument();
+    const arjunRow = screen.getByText('Dr. Arjun').closest('li');
+    expect(within(arjunRow).getByText(/DOCTOR ·/)).toHaveTextContent(/^DOCTOR · XXXXXX3333$/);
+
+    expect(postPayloads).toEqual([
+      {
+        mobile: '9876542222',
+        fullName: 'Dr. Kavya',
+        role: 'DOCTOR',
+        specialization: 'Cardiology',
+      },
+      {
+        mobile: '9876543333',
+        fullName: 'Dr. Arjun',
+        role: 'DOCTOR',
+        specialization: null,
+      },
+    ]);
+  });
 });

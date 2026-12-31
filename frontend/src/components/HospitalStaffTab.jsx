@@ -11,10 +11,26 @@ const STAFF_ROLES = [
   { value: 'HOSPITAL_ADMIN', label: 'Hospital Admin' },
 ];
 
+const DOCTOR_SPECIALIZATIONS = [
+  'General Medicine',
+  'Pediatrics',
+  'Cardiology',
+  'Dermatology',
+  'Orthopedics',
+  'Gynecology & Obstetrics',
+  'ENT',
+  'Ophthalmology',
+  'Neurology',
+  'Psychiatry',
+  'General Surgery',
+  'Dentistry',
+];
+
 const EMPTY_STAFF_FORM = {
   mobile: '',
   fullName: '',
   role: '',
+  specialization: '',
 };
 
 function validateStaffForm(values) {
@@ -36,6 +52,10 @@ function validateStaffForm(values) {
 
   if (!STAFF_ROLES.some((item) => item.value === values.role)) {
     errors.role = 'Please select a role.';
+  }
+
+  if (values.role === 'DOCTOR' && values.specialization.trim().length > 100) {
+    errors.specialization = 'Specialization must be at most 100 characters.';
   }
 
   return errors;
@@ -71,13 +91,22 @@ export function HospitalStaffTab({ hospitalId, hospitalStatus }) {
   const staffList = staffQuery.data ?? [];
 
   function updateField(field, nextValue) {
-    setValues((prev) => ({ ...prev, [field]: nextValue }));
+    setValues((prev) => {
+      const next = { ...prev, [field]: nextValue };
+      if (field === 'role' && nextValue !== 'DOCTOR') {
+        next.specialization = '';
+      }
+      return next;
+    });
     setFieldErrors((prev) => {
-      if (!prev[field]) {
+      if (!prev[field] && !(field === 'role' && prev.specialization)) {
         return prev;
       }
       const next = { ...prev };
       delete next[field];
+      if (field === 'role') {
+        delete next.specialization;
+      }
       return next;
     });
   }
@@ -95,10 +124,13 @@ export function HospitalStaffTab({ hospitalId, hospitalStatus }) {
 
     setIsSubmitting(true);
     try {
+      const specialization =
+        values.role === 'DOCTOR' ? values.specialization.trim() || null : null;
       await addHospitalStaff(hospitalId, {
         mobile: values.mobile.trim(),
         fullName: values.fullName.trim(),
         role: values.role,
+        specialization,
       });
       setValues(EMPTY_STAFF_FORM);
       setFieldErrors({});
@@ -197,7 +229,9 @@ export function HospitalStaffTab({ hospitalId, hospitalStatus }) {
                   <div>
                     <p className="font-medium text-slate-900">{member.fullName}</p>
                     <p className="text-xs text-slate-600">
-                      {member.role} · <span className="font-mono">{member.mobileMasked}</span>
+                      {member.role}
+                      {member.specialization ? ` · ${member.specialization}` : ''} ·{' '}
+                      <span className="font-mono">{member.mobileMasked}</span>
                     </p>
                   </div>
 
@@ -316,6 +350,34 @@ export function HospitalStaffTab({ hospitalId, hospitalStatus }) {
             </select>
             {fieldErrors.role && <p className="mt-1 text-xs text-red-700">{fieldErrors.role}</p>}
           </div>
+
+          {values.role === 'DOCTOR' && (
+            <div className="sm:col-span-3">
+              <label
+                htmlFor="staff-specialization"
+                className="block text-sm font-medium text-slate-700"
+              >
+                Specialization (optional)
+              </label>
+              <select
+                id="staff-specialization"
+                name="specialization"
+                value={values.specialization}
+                onChange={(event) => updateField('specialization', event.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-teal-600 focus:outline-none sm:max-w-xs"
+              >
+                <option value="">Select specialization (optional)</option>
+                {DOCTOR_SPECIALIZATIONS.map((option) => (
+                  <option key={option} value={option}>
+                    {option}
+                  </option>
+                ))}
+              </select>
+              {fieldErrors.specialization && (
+                <p className="mt-1 text-xs text-red-700">{fieldErrors.specialization}</p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="flex justify-end pt-2">

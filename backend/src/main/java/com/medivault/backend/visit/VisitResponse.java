@@ -14,6 +14,7 @@ public record VisitResponse(
 	String hospitalName,
 	UUID profileId,
 	String doctorName,
+	String doctorSpecialization,
 	LocalDate visitDate,
 	String chiefComplaint,
 	String diagnosis,
