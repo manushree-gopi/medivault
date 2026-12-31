@@ -4,6 +4,7 @@ import com.medivault.backend.access.AccessRole;
 import com.medivault.backend.access.AccessStatus;
 import com.medivault.backend.access.ProfileAccess;
 import com.medivault.backend.access.ProfileAccessRepository;
+import com.medivault.backend.access.ShareRelation;
 import com.medivault.backend.account.Account;
 import com.medivault.backend.account.AccountRepository;
 import com.medivault.backend.auth.OtpRequest;
@@ -536,6 +537,160 @@ class AccountsAndProfilesSchemaTest {
 		} finally {
 			jdbcTemplate.execute("DROP SCHEMA IF EXISTS v8_backfill_test CASCADE");
 		}
+	}
+
+	@Test
+	void migrationV9AddsNullableShareLabelColumnsWithoutBackfillAndEnforcesCheckConstraints() {
+		Integer v9Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '9' AND success = true",
+			Integer.class
+		);
+		assertThat(v9Applied).isEqualTo(1);
+
+		Map<String, Object> sharedNameCol = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, character_maximum_length
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'profile_access'
+				  AND column_name = 'shared_name'
+				"""
+		);
+		assertThat(sharedNameCol.get("is_nullable")).isEqualTo("YES");
+		assertThat(((Number) sharedNameCol.get("character_maximum_length")).intValue()).isEqualTo(100);
+
+		Map<String, Object> sharedRelationCol = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, character_maximum_length
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'profile_access'
+				  AND column_name = 'shared_relation'
+				"""
+		);
+		assertThat(sharedRelationCol.get("is_nullable")).isEqualTo("YES");
+		assertThat(((Number) sharedRelationCol.get("character_maximum_length")).intValue()).isEqualTo(20);
+
+		// Pre-V9 rows stay null after migrating from V8 to V9 (no backfill).
+		jdbcTemplate.execute("DROP SCHEMA IF EXISTS v9_nobackfill_test CASCADE");
+		jdbcTemplate.execute("CREATE SCHEMA v9_nobackfill_test");
+		try {
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v9_nobackfill_test")
+				.locations("classpath:db/migration")
+				.target("8")
+				.load()
+				.migrate();
+
+			UUID ownerAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v9_nobackfill_test.accounts (mobile) VALUES ('9211111111') RETURNING id",
+				UUID.class
+			);
+			UUID familyAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v9_nobackfill_test.accounts (mobile) VALUES ('9211111112') RETURNING id",
+				UUID.class
+			);
+			UUID profileId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v9_nobackfill_test.profiles (mv_id, full_name, dob, gender, contact_mobile)
+					VALUES ('MV-V9TEST1', 'Pre V9 Patient', DATE '1991-03-04', 'FEMALE', '9211111111')
+					RETURNING id
+					""",
+				UUID.class
+			);
+			UUID ownerAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v9_nobackfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'OWNER', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				ownerAccountId
+			);
+			UUID familyAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v9_nobackfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'FAMILY', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				familyAccountId
+			);
+
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v9_nobackfill_test")
+				.locations("classpath:db/migration")
+				.load()
+				.migrate();
+
+			for (UUID rowId : List.of(ownerAccessId, familyAccessId)) {
+				Map<String, Object> row = jdbcTemplate.queryForMap(
+					"SELECT shared_name, shared_relation FROM v9_nobackfill_test.profile_access WHERE id = ?",
+					rowId
+				);
+				assertThat(row.get("shared_name")).isNull();
+				assertThat(row.get("shared_relation")).isNull();
+			}
+		} finally {
+			jdbcTemplate.execute("DROP SCHEMA IF EXISTS v9_nobackfill_test CASCADE");
+		}
+
+		Account owner = createAndSaveAccount("9222222221");
+		Profile profile = createAndSaveProfile("MV-V9CHK", "9222222221", null);
+
+		// Valid 100-char name and every allowed ShareRelation persist cleanly.
+		int idx = 0;
+		for (ShareRelation relation : ShareRelation.values()) {
+			Account target = createAndSaveAccount("922222223" + idx++);
+			ProfileAccess access = createAccess(profile, target, AccessRole.FAMILY, AccessStatus.PENDING, owner);
+			access.setSharedName("N".repeat(100));
+			access.setSharedRelation(relation);
+			ProfileAccess saved = profileAccessRepository.saveAndFlush(access);
+			ProfileAccess loaded = profileAccessRepository.findById(saved.getId()).orElseThrow();
+			assertThat(loaded.getSharedName()).hasSize(100);
+			assertThat(loaded.getSharedRelation()).isEqualTo(relation);
+		}
+
+		Account badTarget = createAndSaveAccount("9222222299");
+		UUID profileId = profile.getId();
+		UUID badTargetId = badTarget.getId();
+
+		// Blank names, names over 100 chars, and invalid relations are rejected at DB level.
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status, shared_name) VALUES (?, ?, 'FAMILY', 'PENDING', '')",
+			profileId,
+			badTargetId
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status, shared_name) VALUES (?, ?, 'FAMILY', 'PENDING', '   ')",
+			profileId,
+			badTargetId
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		String over100 = "x".repeat(101);
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status, shared_name) VALUES (?, ?, 'FAMILY', 'PENDING', ?)",
+			profileId,
+			badTargetId,
+			over100
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status, shared_relation) VALUES (?, ?, 'FAMILY', 'PENDING', 'COUSIN')",
+			profileId,
+			badTargetId
+		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		assertThatThrownBy(() -> jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status, shared_relation) VALUES (?, ?, 'FAMILY', 'PENDING', 'Father')",
+			profileId,
+			badTargetId
+		)).isInstanceOf(DataIntegrityViolationException.class);
 	}
 
 	private Account createAndSaveAccount(String mobile) {

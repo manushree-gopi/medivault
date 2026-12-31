@@ -50,6 +50,13 @@ public class ProfileAccess {
 	@Column(name = "can_generate_qr", nullable = false)
 	private boolean canGenerateQr = false;
 
+	@Column(name = "shared_name", length = 100)
+	private String sharedName;
+
+	@Enumerated(EnumType.STRING)
+	@Column(name = "shared_relation", length = 20)
+	private ShareRelation sharedRelation;
+
 	@Enumerated(EnumType.STRING)
 	@Column(nullable = false, length = 20)
 	private AccessStatus status = AccessStatus.ACTIVE;
@@ -163,6 +170,29 @@ public class ProfileAccess {
 
 	public void setRevokedAt(Instant revokedAt) {
 		this.revokedAt = revokedAt;
+	}
+
+	public String getSharedName() {
+		return sharedName;
+	}
+
+	public void setSharedName(String sharedName) {
+		this.sharedName = sharedName;
+	}
+
+	public ShareRelation getSharedRelation() {
+		return sharedRelation;
+	}
+
+	public void setSharedRelation(ShareRelation sharedRelation) {
+		this.sharedRelation = sharedRelation;
+	}
+
+	@Override
+	public String toString() {
+		return "ProfileAccess[id=" + id
+			+ ", role=" + role
+			+ ", status=" + status + "]";
 	}
 
 }

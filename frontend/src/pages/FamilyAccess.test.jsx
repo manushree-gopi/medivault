@@ -668,4 +668,391 @@ describe('Family access UI', () => {
       /^Demo environment · Fictional data only · Not medical advice$/,
     );
   });
+
+  it('sends sharedName and sharedRelation when provided, validates max length 100, resets fields, and keeps labels out of logs, storage, and URLs', async () => {
+    setTokens('access-1', 'refresh-1');
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleInfoSpy = vi.spyOn(console, 'info').mockImplementation(() => {});
+    const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    let grants = [];
+    const sharePayloads = [];
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-1111AAAA',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable' || url === '/api/access/invites' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      if (url === '/api/profiles/prof-1/access' && (!init || !init.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse(200, grants));
+      }
+      if (url === '/api/profiles/prof-1/access' && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        sharePayloads.push(body);
+        const created = {
+          id: 'grant-labeled-1',
+          profileId: 'prof-1',
+          mobileMasked: `XXXXXX${body.mobile.slice(-4)}`,
+          role: 'FAMILY',
+          status: 'PENDING',
+          canView: body.canView,
+          canDownload: body.canDownload,
+          canGenerateQr: body.canGenerateQr,
+          sharedName: body.sharedName ?? null,
+          sharedRelation: body.sharedRelation ?? null,
+          grantedAt: '2026-12-31T10:00:00Z',
+        };
+        grants = [created];
+        return Promise.resolve(jsonResponse(201, created));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const accessSection = await screen.findByRole('region', { name: /family access/i });
+    const shareForm = within(accessSection).getByRole('form', { name: /share access/i });
+
+    const nameInput = within(shareForm).getByLabelText(/^name$/i);
+    const relationSelect = within(shareForm).getByLabelText(/^relation$/i);
+
+    expect(nameInput).toHaveAttribute('maxlength', '100');
+    expect(nameInput).toHaveValue('');
+    expect(relationSelect).toHaveValue('');
+
+    const optionData = Array.from(relationSelect.options).map((option) => ({
+      value: option.value,
+      label: option.textContent,
+    }));
+    expect(optionData).toEqual([
+      { value: '', label: 'Select relation (optional)' },
+      { value: 'FATHER', label: 'Father' },
+      { value: 'MOTHER', label: 'Mother' },
+      { value: 'SPOUSE', label: 'Spouse' },
+      { value: 'SON', label: 'Son' },
+      { value: 'DAUGHTER', label: 'Daughter' },
+      { value: 'BROTHER', label: 'Brother' },
+      { value: 'SISTER', label: 'Sister' },
+      { value: 'OTHER', label: 'Other' },
+    ]);
+
+    // Rejects >100 characters without sending POST.
+    fireEvent.change(within(shareForm).getByLabelText(/mobile number/i), {
+      target: { value: '9876540301' },
+    });
+    fireEvent.change(nameInput, { target: { value: 'A'.repeat(101) } });
+    fireEvent.click(within(shareForm).getByRole('button', { name: /share access/i }));
+    expect(await within(shareForm).findByText(/at most 100 characters/i)).toBeInTheDocument();
+    expect(sharePayloads).toHaveLength(0);
+
+    fireEvent.change(nameInput, { target: { value: '  Venkatesan Raman  ' } });
+    fireEvent.change(relationSelect, { target: { value: 'FATHER' } });
+    fireEvent.click(within(shareForm).getByRole('button', { name: /share access/i }));
+
+    expect(
+      await within(accessSection).findByText('Venkatesan Raman · Father · XXXXXX0301'),
+    ).toBeInTheDocument();
+    expect(sharePayloads).toEqual([
+      {
+        mobile: '9876540301',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+        sharedName: 'Venkatesan Raman',
+        sharedRelation: 'FATHER',
+      },
+    ]);
+
+    expect(nameInput).toHaveValue('');
+    expect(relationSelect).toHaveValue('');
+    expect(window.localStorage.length).toBe(0);
+    expect(window.sessionStorage.length).toBe(1);
+    expect(window.sessionStorage.getItem('medivault_refresh_token')).toBe('refresh-1');
+    expect(window.location.href).not.toContain('Venkatesan');
+    expect(window.location.href).not.toContain('FATHER');
+    expect(consoleLogSpy).not.toHaveBeenCalled();
+    expect(consoleInfoSpy).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).not.toHaveBeenCalled();
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+  });
+
+  it('omits sharedName and sharedRelation instead of sending empty strings when both share label fields are empty', async () => {
+    setTokens('access-1', 'refresh-1');
+    const sharePayloads = [];
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-1111AAAA',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable' || url === '/api/access/invites' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      if (url === '/api/profiles/prof-1/access' && (!init || !init.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/access' && init?.method === 'POST') {
+        const body = JSON.parse(init.body);
+        sharePayloads.push(body);
+        return Promise.resolve(
+          jsonResponse(201, {
+            id: 'grant-empty-1',
+            profileId: 'prof-1',
+            mobileMasked: 'XXXXXX0309',
+            role: 'FAMILY',
+            status: 'PENDING',
+            canView: true,
+            canDownload: false,
+            canGenerateQr: false,
+            sharedName: null,
+            sharedRelation: null,
+            grantedAt: '2026-12-31T10:00:00Z',
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const accessSection = await screen.findByRole('region', { name: /family access/i });
+    const shareForm = within(accessSection).getByRole('form', { name: /share access/i });
+
+    fireEvent.change(within(shareForm).getByLabelText(/mobile number/i), {
+      target: { value: '9876540309' },
+    });
+    fireEvent.change(within(shareForm).getByLabelText(/^name$/i), {
+      target: { value: '   ' },
+    });
+    fireEvent.change(within(shareForm).getByLabelText(/^relation$/i), {
+      target: { value: '' },
+    });
+    fireEvent.click(within(shareForm).getByRole('button', { name: /share access/i }));
+
+    expect(await within(accessSection).findByText('Invite sent.')).toBeInTheDocument();
+    expect(sharePayloads).toEqual([
+      {
+        mobile: '9876540309',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+      },
+    ]);
+    expect(Object.hasOwn(sharePayloads[0], 'sharedName')).toBe(false);
+    expect(Object.hasOwn(sharePayloads[0], 'sharedRelation')).toBe(false);
+  });
+
+  it('shows full grant label lines for both, only one, neither, and wraps long names without spaces on phone widths', async () => {
+    setTokens('access-1', 'refresh-1');
+    const longUnbrokenName = 'V'.repeat(100);
+
+    const grants = [
+      {
+        id: 'grant-both',
+        profileId: 'prof-1',
+        mobileMasked: 'XXXXXX0301',
+        role: 'FAMILY',
+        status: 'ACTIVE',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+        sharedName: 'Venkatesan Raman',
+        sharedRelation: 'FATHER',
+        grantedAt: '2026-12-31T09:00:00Z',
+      },
+      {
+        id: 'grant-name-only',
+        profileId: 'prof-1',
+        mobileMasked: 'XXXXXX0302',
+        role: 'FAMILY',
+        status: 'ACTIVE',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+        sharedName: 'Kavya Sharma',
+        sharedRelation: null,
+        grantedAt: '2026-12-31T09:01:00Z',
+      },
+      {
+        id: 'grant-relation-only',
+        profileId: 'prof-1',
+        mobileMasked: 'XXXXXX0303',
+        role: 'FAMILY',
+        status: 'PENDING',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+        sharedName: null,
+        sharedRelation: 'MOTHER',
+        grantedAt: '2026-12-31T09:02:00Z',
+      },
+      {
+        id: 'grant-neither',
+        profileId: 'prof-1',
+        mobileMasked: 'XXXXXX0304',
+        role: 'OWNER',
+        status: 'ACTIVE',
+        canView: true,
+        canDownload: true,
+        canGenerateQr: true,
+        sharedName: null,
+        sharedRelation: null,
+        grantedAt: '2026-12-31T09:03:00Z',
+      },
+      {
+        id: 'grant-long-name',
+        profileId: 'prof-1',
+        mobileMasked: 'XXXXXX0305',
+        role: 'FAMILY',
+        status: 'ACTIVE',
+        canView: true,
+        canDownload: false,
+        canGenerateQr: false,
+        sharedName: longUnbrokenName,
+        sharedRelation: 'SISTER',
+        grantedAt: '2026-12-31T09:04:00Z',
+      },
+    ];
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'prof-1',
+              mvId: 'MV-1111AAAA',
+              fullName: 'Asha Devi',
+              dob: '1995-05-10',
+              gender: 'FEMALE',
+              relation: 'Self',
+              status: 'ACTIVE',
+              role: 'OWNER',
+              aadhaarMasked: 'XXXX XXXX 1234',
+            },
+          ]),
+        );
+      }
+      if (url === '/api/profiles/claimable' || url === '/api/access/invites' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-1/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      if (url === '/api/profiles/prof-1/access') {
+        return Promise.resolve(jsonResponse(200, grants));
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const grantsList = await screen.findByRole('list', { name: /family access grants/i });
+
+    const bothLabel = within(grantsList).getByText('Venkatesan Raman · Father · XXXXXX0301');
+    expect(bothLabel).toHaveTextContent(/^Venkatesan Raman · Father · XXXXXX0301$/);
+
+    const nameOnlyLabel = within(grantsList).getByText('Kavya Sharma · XXXXXX0302');
+    expect(nameOnlyLabel).toHaveTextContent(/^Kavya Sharma · XXXXXX0302$/);
+
+    const relationOnlyLabel = within(grantsList).getByText('Mother · XXXXXX0303');
+    expect(relationOnlyLabel).toHaveTextContent(/^Mother · XXXXXX0303$/);
+
+    const neitherLabel = within(grantsList).getByText('XXXXXX0304');
+    expect(neitherLabel).toHaveTextContent(/^XXXXXX0304$/);
+    expect(within(neitherLabel.closest('li')).queryByText(/·/)).not.toBeInTheDocument();
+
+    const longLabel = within(grantsList).getByText(`${longUnbrokenName} · Sister · XXXXXX0305`);
+    expect(longLabel).toHaveTextContent(new RegExp(`^${longUnbrokenName} · Sister · XXXXXX0305$`));
+    expect(longLabel).toHaveClass('min-w-0', 'max-w-full', 'wrap-anywhere');
+    expect(longLabel.parentElement).toHaveClass('min-w-0', 'max-w-full', 'flex-wrap');
+    expect(longLabel.closest('li')).toHaveClass('min-w-0');
+  });
+
+  it('does not display share labels in pending invites even if present in invite data', async () => {
+    setTokens('access-1', 'refresh-1');
+
+    const fetchMock = vi.fn((url) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/claimable' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/access/invites') {
+        return Promise.resolve(
+          jsonResponse(200, [
+            {
+              id: 'inv-label-check',
+              profileFullName: 'Meera Krishnan',
+              canView: true,
+              canDownload: false,
+              canGenerateQr: false,
+              sharedName: 'Private Sharer Nickname',
+              sharedRelation: 'FATHER',
+              grantedAt: '2026-12-30T10:00:00Z',
+            },
+          ]),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles');
+
+    const invitesSection = await screen.findByRole('region', { name: /pending invites/i });
+    const inviteCard = await within(invitesSection).findByRole('article', {
+      name: 'Meera Krishnan',
+    });
+    expect(within(inviteCard).getByText('View')).toBeInTheDocument();
+    expect(within(inviteCard).queryByText(/Private Sharer Nickname/i)).not.toBeInTheDocument();
+    expect(within(inviteCard).queryByText(/Father/i)).not.toBeInTheDocument();
+    expect(invitesSection).not.toHaveTextContent(/Private Sharer Nickname/i);
+    expect(invitesSection).not.toHaveTextContent(/Father/i);
+  });
 });
