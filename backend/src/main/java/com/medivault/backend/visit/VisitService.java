@@ -1,6 +1,8 @@
 package com.medivault.backend.visit;
 
+import com.medivault.backend.access.AccessRole;
 import com.medivault.backend.access.AccessStatus;
+import com.medivault.backend.access.ProfileAccess;
 import com.medivault.backend.access.ProfileAccessRepository;
 import com.medivault.backend.account.Account;
 import com.medivault.backend.account.AccountRepository;
@@ -137,14 +139,18 @@ public class VisitService {
 	}
 
 	/**
-	 * Lists visits from all hospitals for a profile on behalf of any account with ACTIVE profile_access.
+	 * Lists visits from all hospitals for a profile on behalf of an account with ACTIVE access
+	 * (OWNER always allowed; other roles require canView = true).
 	 */
 	@Transactional
 	public VisitPageResponse listPatientVisits(UUID accountId, UUID profileId, int page, int size) {
 		Account callerAccount = requireAccount(accountId);
-		profileAccessRepository
+		ProfileAccess access = profileAccessRepository
 			.findByProfile_IdAndAccount_IdAndStatus(profileId, accountId, AccessStatus.ACTIVE)
 			.orElseThrow(VisitService::notFound);
+		if (access.getRole() != AccessRole.OWNER && !access.isCanView()) {
+			throw notFound();
+		}
 		validatePagination(page, size);
 
 		Page<Visit> visitPage = visitRepository.findByProfileIdWithDetails(

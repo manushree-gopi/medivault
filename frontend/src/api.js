@@ -362,3 +362,43 @@ export function fetchProfileVisits(profileId, page = 0, size = 10) {
   });
   return apiFetch(`/api/profiles/${profileId}/visits?${params.toString()}`);
 }
+
+export function fetchProfileAccess(profileId) {
+  return apiFetch(`/api/profiles/${profileId}/access`);
+}
+
+export function shareProfileAccess(profileId, payload) {
+  return apiFetch(`/api/profiles/${profileId}/access`, {
+    method: 'POST',
+    body: payload,
+  });
+}
+
+export function updateProfileAccess(profileId, accessId, payload) {
+  return apiFetch(`/api/profiles/${profileId}/access/${accessId}`, {
+    method: 'PATCH',
+    body: payload,
+  });
+}
+
+export function revokeOrCancelProfileAccess(profileId, accessId) {
+  return apiFetch(`/api/profiles/${profileId}/access/${accessId}`, {
+    method: 'DELETE',
+  });
+}
+
+export function fetchAccessInvites() {
+  return apiFetch('/api/access/invites');
+}
+
+export function acceptAccessInvite(accessId) {
+  return apiFetch(`/api/access/invites/${accessId}/accept`, {
+    method: 'POST',
+  });
+}
+
+export function declineAccessInvite(accessId) {
+  return apiFetch(`/api/access/invites/${accessId}/decline`, {
+    method: 'POST',
+  });
+}

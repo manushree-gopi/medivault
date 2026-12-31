@@ -1008,6 +1008,139 @@ class VisitControllerIntegrationTest {
 			.doesNotContain("Dr. Kavya Rao", "Dr. Vikram Mehta", "Nurse Leela", "Suresh Kumar", patient.getMobile());
 	}
 
+	@Test
+	void familyVisitAccessRequiresActiveStatusAndViewPermissionOrOwner() throws Exception {
+		Account admin = createAccount("9876543210");
+		Account doctor = createAccount("9876543211");
+		Account nurse = createAccount("9876543212");
+		Account owner = createAccount("9555555551");
+		Account viewOnFamily = createAccount("9555555552");
+		Account viewOffFamily = createAccount("9555555553");
+		Account pendingFamily = createAccount("9555555554");
+		Account revokedFamily = createAccount("9555555555");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String doctorJwt = issueAccessToken(doctor);
+		String nurseJwt = issueAccessToken(nurse);
+		String ownerJwt = issueAccessToken(owner);
+		String viewOnJwt = issueAccessToken(viewOnFamily);
+		String viewOffJwt = issueAccessToken(viewOffFamily);
+		String pendingJwt = issueAccessToken(pendingFamily);
+		String revokedJwt = issueAccessToken(revokedFamily);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Care Clinic", "REG-FAM1");
+		addStaff(adminJwt, hospitalId, doctor.getMobile(), "Dr. Menon", HospitalRole.DOCTOR);
+		addStaff(adminJwt, hospitalId, nurse.getMobile(), "Nurse Maya", HospitalRole.NURSE);
+
+		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Ananya Iyer", "1994-03-20", owner.getMobile());
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1994-03-20"
+					}
+					""".formatted(profile.getMvId())))
+			.andExpect(status().isOk());
+
+		createVisit(doctorJwt, hospitalId, profileId, LocalDate.now().minusDays(1), "Fever", "Viral fever");
+
+		ProfileAccess viewOnGrant = new ProfileAccess();
+		viewOnGrant.setProfile(profile);
+		viewOnGrant.setAccount(viewOnFamily);
+		viewOnGrant.setRole(AccessRole.FAMILY);
+		viewOnGrant.setCanView(true);
+		viewOnGrant.setStatus(AccessStatus.ACTIVE);
+		viewOnGrant.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(viewOnGrant);
+
+		ProfileAccess viewOffGrant = new ProfileAccess();
+		viewOffGrant.setProfile(profile);
+		viewOffGrant.setAccount(viewOffFamily);
+		viewOffGrant.setRole(AccessRole.FAMILY);
+		viewOffGrant.setCanView(false);
+		viewOffGrant.setStatus(AccessStatus.ACTIVE);
+		viewOffGrant.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(viewOffGrant);
+
+		ProfileAccess pendingGrant = new ProfileAccess();
+		pendingGrant.setProfile(profile);
+		pendingGrant.setAccount(pendingFamily);
+		pendingGrant.setRole(AccessRole.FAMILY);
+		pendingGrant.setCanView(true);
+		pendingGrant.setStatus(AccessStatus.PENDING);
+		pendingGrant.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(pendingGrant);
+
+		ProfileAccess revokedGrant = new ProfileAccess();
+		revokedGrant.setProfile(profile);
+		revokedGrant.setAccount(revokedFamily);
+		revokedGrant.setRole(AccessRole.FAMILY);
+		revokedGrant.setCanView(true);
+		revokedGrant.setStatus(AccessStatus.REVOKED);
+		revokedGrant.setRevokedAt(Instant.now());
+		revokedGrant.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(revokedGrant);
+
+		// OWNER can read visits (including when can_view is false).
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		jdbcTemplate.update(
+			"UPDATE profile_access SET can_view = FALSE WHERE profile_id = ? AND account_id = ?",
+			profileId,
+			owner.getId()
+		);
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		// ACTIVE family access with View on can read.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + viewOnJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		// ACTIVE with View off, PENDING, and REVOKED all receive 404.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + viewOffJwt))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + pendingJwt))
+			.andExpect(status().isNotFound());
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + revokedJwt))
+			.andExpect(status().isNotFound());
+
+		// Hospital DOCTOR and NURSE access remains unchanged.
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + nurseJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		// Only the 3 allowed patient/owner reads generated VISIT_LIST_VIEWED_BY_PATIENT audit rows.
+		List<AuditLog> patientAudits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(profileId).stream()
+			.filter(a -> AuditService.VISIT_LIST_VIEWED_BY_PATIENT.equals(a.getAction()))
+			.toList();
+		assertThat(patientAudits)
+			.extracting(a -> a.getActorAccount().getId())
+			.containsExactly(owner.getId(), owner.getId(), viewOnFamily.getId());
+	}
+
 	private void createVisit(
 		String doctorJwt,
 		UUID hospitalId,

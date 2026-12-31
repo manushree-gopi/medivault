@@ -223,6 +223,8 @@ public class ProfileService {
 		access.setProfile(profile);
 		access.setAccount(owner);
 		access.setRole(AccessRole.OWNER);
+		access.setCanView(true);
+		access.setCanDownload(true);
 		access.setCanGenerateQr(true);
 		access.setStatus(AccessStatus.ACTIVE);
 		access.setGrantedByAccount(owner);
@@ -230,6 +232,9 @@ public class ProfileService {
 	}
 
 	private ProfileResponse toProfileResponse(Profile profile, AccessRole role) {
+		String aadhaarMasked = (role == AccessRole.OWNER || role == AccessRole.GUARDIAN)
+			? aadhaarHmacService.maskLast4(profile.getAadhaarLast4())
+			: null;
 		return new ProfileResponse(
 			profile.getId(),
 			profile.getMvId(),
@@ -239,7 +244,7 @@ public class ProfileService {
 			profile.getRelation(),
 			profile.getStatus(),
 			role,
-			aadhaarHmacService.maskLast4(profile.getAadhaarLast4())
+			aadhaarMasked
 		);
 	}
 

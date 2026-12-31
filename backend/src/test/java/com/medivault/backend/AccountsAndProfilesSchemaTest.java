@@ -17,6 +17,7 @@ import com.medivault.backend.profile.Gender;
 import com.medivault.backend.profile.Profile;
 import com.medivault.backend.profile.ProfileRepository;
 import com.medivault.backend.profile.ProfileStatus;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -31,10 +32,12 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import javax.sql.DataSource;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -65,6 +68,9 @@ class AccountsAndProfilesSchemaTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private DataSource dataSource;
 
 	@Autowired
 	private AccountRepository accountRepository;
@@ -123,6 +129,12 @@ class AccountsAndProfilesSchemaTest {
 		);
 		assertThat(v3Applied).isEqualTo(1);
 
+		Integer v8Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '8' AND success = true",
+			Integer.class
+		);
+		assertThat(v8Applied).isEqualTo(1);
+
 		List<String> tables = jdbcTemplate.queryForList(
 			"""
 				SELECT tablename
@@ -147,7 +159,7 @@ class AccountsAndProfilesSchemaTest {
 				WHERE schemaname = 'public'
 				  AND indexname IN (
 					'idx_profiles_contact_mobile',
-					'uq_profile_access_active_account_profile',
+					'uq_profile_access_active_or_pending_account_profile',
 					'uq_profile_access_active_owner',
 					'idx_profile_access_profile_id',
 					'idx_profile_access_account_id',
@@ -159,13 +171,36 @@ class AccountsAndProfilesSchemaTest {
 		);
 		assertThat(indexes).containsExactlyInAnyOrder(
 			"idx_profiles_contact_mobile",
-			"uq_profile_access_active_account_profile",
+			"uq_profile_access_active_or_pending_account_profile",
 			"uq_profile_access_active_owner",
 			"idx_profile_access_profile_id",
 			"idx_profile_access_account_id",
 			"idx_otp_requests_mobile",
 			"idx_refresh_tokens_account_id"
 		);
+
+		Integer oldIndexCount = jdbcTemplate.queryForObject(
+			"""
+				SELECT COUNT(*)
+				FROM pg_indexes
+				WHERE schemaname = 'public'
+				  AND indexname = 'uq_profile_access_active_account_profile'
+				""",
+			Integer.class
+		);
+		assertThat(oldIndexCount).isZero();
+
+		List<String> permissionColumns = jdbcTemplate.queryForList(
+			"""
+				SELECT column_name
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'profile_access'
+				  AND column_name IN ('can_view', 'can_download')
+				""",
+			String.class
+		);
+		assertThat(permissionColumns).containsExactlyInAnyOrder("can_view", "can_download");
 	}
 
 	@Test
@@ -179,11 +214,26 @@ class AccountsAndProfilesSchemaTest {
 			account.getId()
 		)).isInstanceOf(DataIntegrityViolationException.class);
 
+		// V8 allows PENDING alongside ACTIVE and REVOKED; other statuses remain rejected.
 		assertThatThrownBy(() -> jdbcTemplate.update(
-			"INSERT INTO profile_access (profile_id, account_id, role, status) VALUES (?, ?, 'VIEWER', 'PENDING')",
+			"INSERT INTO profile_access (profile_id, account_id, role, status) VALUES (?, ?, 'VIEWER', 'EXPIRED')",
 			profile.getId(),
 			account.getId()
 		)).isInstanceOf(DataIntegrityViolationException.class);
+
+		jdbcTemplate.update(
+			"INSERT INTO profile_access (profile_id, account_id, role, status) VALUES (?, ?, 'FAMILY', 'PENDING')",
+			profile.getId(),
+			account.getId()
+		);
+		Map<String, Object> pendingRow = jdbcTemplate.queryForMap(
+			"SELECT status, can_view, can_download FROM profile_access WHERE profile_id = ? AND account_id = ?",
+			profile.getId(),
+			account.getId()
+		);
+		assertThat(pendingRow.get("status")).isEqualTo("PENDING");
+		assertThat(pendingRow.get("can_view")).isEqualTo(true);
+		assertThat(pendingRow.get("can_download")).isEqualTo(false);
 
 		assertThatThrownBy(() -> jdbcTemplate.update(
 			"""
@@ -312,6 +362,8 @@ class AccountsAndProfilesSchemaTest {
 
 		ProfileAccess access = createAccess(profile, account, AccessRole.OWNER, AccessStatus.ACTIVE, account);
 		access = profileAccessRepository.saveAndFlush(access);
+		assertThat(access.isCanView()).isTrue();
+		assertThat(access.isCanDownload()).isFalse();
 		assertThat(access.isCanGenerateQr()).isFalse();
 
 		OtpRequest otpRequest = new OtpRequest();
@@ -339,6 +391,151 @@ class AccountsAndProfilesSchemaTest {
 		assertThat(refreshTokenRepository.findByTokenHash("sha256-refresh-hash")).isPresent();
 		assertThat(refreshTokenRepository.findByAccount_IdAndRevokedAtIsNull(account.getId())).hasSize(1);
 		assertThat(refreshToken.getId()).isNotNull();
+	}
+
+	@Test
+	void enforcesSingleActiveOrPendingGrantPerAccountAndProfile() {
+		Account owner = createAndSaveAccount("9000000010");
+		Account familyA = createAndSaveAccount("9000000011");
+		Account familyB = createAndSaveAccount("9000000012");
+		Profile profile = createAndSaveProfile("MV-0401", "9000000010", null);
+
+		ProfileAccess activeFamilyA = createAccess(profile, familyA, AccessRole.FAMILY, AccessStatus.ACTIVE, owner);
+		profileAccessRepository.saveAndFlush(activeFamilyA);
+
+		// A second ACTIVE or PENDING row for the same (profile, account) is rejected.
+		ProfileAccess secondActiveA = createAccess(profile, familyA, AccessRole.VIEWER, AccessStatus.ACTIVE, owner);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(secondActiveA))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		ProfileAccess pendingAfterActiveA = createAccess(profile, familyA, AccessRole.FAMILY, AccessStatus.PENDING, owner);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(pendingAfterActiveA))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		ProfileAccess pendingFamilyB = createAccess(profile, familyB, AccessRole.FAMILY, AccessStatus.PENDING, owner);
+		profileAccessRepository.saveAndFlush(pendingFamilyB);
+
+		ProfileAccess secondPendingB = createAccess(profile, familyB, AccessRole.VIEWER, AccessStatus.PENDING, owner);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(secondPendingB))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		ProfileAccess activeAfterPendingB = createAccess(profile, familyB, AccessRole.FAMILY, AccessStatus.ACTIVE, owner);
+		assertThatThrownBy(() -> profileAccessRepository.saveAndFlush(activeAfterPendingB))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		// Revoking the existing row allows a new PENDING (or ACTIVE) row for the same account and profile.
+		pendingFamilyB.setStatus(AccessStatus.REVOKED);
+		pendingFamilyB.setRevokedAt(Instant.now());
+		profileAccessRepository.saveAndFlush(pendingFamilyB);
+
+		ProfileAccess reinvitedPendingB = createAccess(profile, familyB, AccessRole.FAMILY, AccessStatus.PENDING, owner);
+		profileAccessRepository.saveAndFlush(reinvitedPendingB);
+	}
+
+	@Test
+	void v8BackfillsCanDownloadForExistingOwnersOnly() {
+		jdbcTemplate.execute("DROP SCHEMA IF EXISTS v8_backfill_test CASCADE");
+		jdbcTemplate.execute("CREATE SCHEMA v8_backfill_test");
+		try {
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v8_backfill_test")
+				.locations("classpath:db/migration")
+				.target("7")
+				.load()
+				.migrate();
+
+			UUID ownerAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v8_backfill_test.accounts (mobile) VALUES ('9111111111') RETURNING id",
+				UUID.class
+			);
+			UUID familyAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v8_backfill_test.accounts (mobile) VALUES ('9111111112') RETURNING id",
+				UUID.class
+			);
+			UUID viewerAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v8_backfill_test.accounts (mobile) VALUES ('9111111113') RETURNING id",
+				UUID.class
+			);
+			UUID guardianAccountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v8_backfill_test.accounts (mobile) VALUES ('9111111114') RETURNING id",
+				UUID.class
+			);
+			UUID profileId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v8_backfill_test.profiles (mv_id, full_name, dob, gender, contact_mobile)
+					VALUES ('MV-V8TEST1', 'Pre V8 Patient', DATE '1990-02-02', 'MALE', '9111111111')
+					RETURNING id
+					""",
+				UUID.class
+			);
+
+			UUID ownerAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v8_backfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'OWNER', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				ownerAccountId
+			);
+			UUID familyAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v8_backfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'FAMILY', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				familyAccountId
+			);
+			UUID viewerAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v8_backfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'VIEWER', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				viewerAccountId
+			);
+			UUID guardianAccessId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v8_backfill_test.profile_access (profile_id, account_id, role, status)
+					VALUES (?, ?, 'GUARDIAN', 'ACTIVE')
+					RETURNING id
+					""",
+				UUID.class,
+				profileId,
+				guardianAccountId
+			);
+
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v8_backfill_test")
+				.locations("classpath:db/migration")
+				.load()
+				.migrate();
+
+			Map<String, Object> ownerRow = jdbcTemplate.queryForMap(
+				"SELECT can_view, can_download FROM v8_backfill_test.profile_access WHERE id = ?",
+				ownerAccessId
+			);
+			assertThat(ownerRow.get("can_view")).isEqualTo(true);
+			assertThat(ownerRow.get("can_download")).isEqualTo(true);
+
+			for (UUID nonOwnerId : List.of(familyAccessId, viewerAccessId, guardianAccessId)) {
+				Map<String, Object> row = jdbcTemplate.queryForMap(
+					"SELECT can_view, can_download FROM v8_backfill_test.profile_access WHERE id = ?",
+					nonOwnerId
+				);
+				assertThat(row.get("can_view")).isEqualTo(true);
+				assertThat(row.get("can_download")).isEqualTo(false);
+			}
+		} finally {
+			jdbcTemplate.execute("DROP SCHEMA IF EXISTS v8_backfill_test CASCADE");
+		}
 	}
 
 	private Account createAndSaveAccount(String mobile) {

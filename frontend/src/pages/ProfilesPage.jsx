@@ -3,6 +3,8 @@ import { useQuery } from '@tanstack/react-query';
 import { fetchClaimableProfiles } from '../api.js';
 import { useProfiles } from '../context/ProfileContext.jsx';
 import { formatAgeAndGender } from '../profileUtils.js';
+import { FamilyAccessSection } from '../components/FamilyAccessSection.jsx';
+import { PendingInvitesSection } from '../components/PendingInvitesSection.jsx';
 import { ProfileVisitsTimeline } from '../components/ProfileVisitsTimeline.jsx';
 
 export function ProfilesPage() {
@@ -26,11 +28,13 @@ export function ProfilesPage() {
   const selectedAgeAndGender = selectedProfile
     ? formatAgeAndGender(selectedProfile.dob, selectedProfile.gender)
     : null;
+  const canManageFamilyAccess =
+    selectedProfile?.role === 'OWNER' || selectedProfile?.role === 'GUARDIAN';
 
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-        <div>
+        <div className="min-w-0">
           <h1 className="text-2xl font-semibold text-slate-900">My Profiles</h1>
           <p className="text-sm text-slate-600">Manage family health profiles linked to your account.</p>
         </div>
@@ -64,6 +68,8 @@ export function ProfilesPage() {
         </div>
       )}
 
+      <PendingInvitesSection />
+
       {isLoading && <p className="text-sm text-slate-600">Loading profiles...</p>}
 
       {isError && (
@@ -82,8 +88,10 @@ export function ProfilesPage() {
               Selected profile
             </p>
             <div className="mt-1 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-              <div>
-                <p className="text-base font-semibold text-slate-900">{selectedProfile.fullName}</p>
+              <div className="min-w-0">
+                <p className="break-words text-base font-semibold text-slate-900">
+                  {selectedProfile.fullName}
+                </p>
                 {selectedAgeAndGender && (
                   <p className="text-sm text-slate-700">{selectedAgeAndGender}</p>
                 )}
@@ -95,6 +103,10 @@ export function ProfilesPage() {
           </section>
 
           <ProfileVisitsTimeline profileId={selectedProfile.id} />
+
+          {canManageFamilyAccess && (
+            <FamilyAccessSection key={selectedProfile.id} profileId={selectedProfile.id} />
+          )}
         </>
       )}
 
@@ -117,6 +129,7 @@ export function ProfilesPage() {
             const isUnclaimed = profile.status === 'UNCLAIMED';
             const ageAndGender = formatAgeAndGender(profile.dob, profile.gender);
             const relation = typeof profile.relation === 'string' ? profile.relation.trim() : '';
+            const showAadhaarRow = profile.role === 'OWNER' || profile.role === 'GUARDIAN';
 
             return (
               <article
@@ -127,8 +140,10 @@ export function ProfilesPage() {
                 }`}
               >
                 <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h2 className="text-base font-semibold text-slate-900">{profile.fullName}</h2>
+                  <div className="min-w-0">
+                    <h2 className="break-words text-base font-semibold text-slate-900">
+                      {profile.fullName}
+                    </h2>
                     {ageAndGender && <p className="mt-0.5 text-sm text-slate-600">{ageAndGender}</p>}
                     {relation && <p className="mt-0.5 text-xs text-slate-500">{relation}</p>}
                   </div>
@@ -151,10 +166,14 @@ export function ProfilesPage() {
                     <dt className="text-slate-500">MV-ID</dt>
                     <dd className="font-mono text-xs font-semibold text-slate-900">{profile.mvId}</dd>
                   </div>
-                  <div className="flex justify-between gap-2">
-                    <dt className="text-slate-500">Masked Aadhaar</dt>
-                    <dd className="font-mono text-xs text-slate-800">{profile.aadhaarMasked || 'Not added'}</dd>
-                  </div>
+                  {showAadhaarRow && (
+                    <div className="flex justify-between gap-2">
+                      <dt className="text-slate-500">Masked Aadhaar</dt>
+                      <dd className="font-mono text-xs text-slate-800">
+                        {profile.aadhaarMasked || 'Not added'}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
 
                 <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
