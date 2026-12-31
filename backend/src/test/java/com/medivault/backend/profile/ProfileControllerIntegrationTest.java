@@ -367,6 +367,138 @@ class ProfileControllerIntegrationTest {
 	}
 
 	@Test
+	void aadhaarMaskedIsReturnedOnlyForOwnerAndGuardianAndNullForFamilyAndViewer() throws Exception {
+		Account owner = createAccount("9876543210");
+		Account family = createAccount("9876543211");
+		Account guardian = createAccount("9876543212");
+		Account viewer = createAccount("9876543213");
+
+		String ownerJwt = issueAccessToken(owner);
+		String familyJwt = issueAccessToken(family);
+		String guardianJwt = issueAccessToken(guardian);
+		String viewerJwt = issueAccessToken(viewer);
+
+		MvcResult createResult = mockMvc.perform(post("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Deepak Verma",
+					  "dob": "1989-09-14",
+					  "gender": "MALE",
+					  "relation": "SELF",
+					  "aadhaar": "023456789012"
+					}
+					"""))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 9012"))
+			.andReturn();
+
+		JsonNode createdJson = objectMapper.readTree(createResult.getResponse().getContentAsString());
+		UUID profileId = UUID.fromString(createdJson.get("id").asText());
+		String mvId = createdJson.get("mvId").asText();
+
+		// Share with family and accept invite.
+		MvcResult shareResult = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"mobile\":\"" + family.getMobile() + "\"}"))
+			.andExpect(status().isCreated())
+			.andReturn();
+		String accessId = objectMapper.readTree(shareResult.getResponse().getContentAsString()).get("id").asText();
+
+		mockMvc.perform(post("/api/access/invites/" + accessId + "/accept")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("ACTIVE"));
+
+		// Also verify GUARDIAN receives aadhaarMasked and VIEWER receives null.
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		ProfileAccess guardianAccess = new ProfileAccess();
+		guardianAccess.setProfile(profile);
+		guardianAccess.setAccount(guardian);
+		guardianAccess.setRole(AccessRole.GUARDIAN);
+		guardianAccess.setStatus(AccessStatus.ACTIVE);
+		guardianAccess.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(guardianAccess);
+
+		ProfileAccess viewerAccess = new ProfileAccess();
+		viewerAccess.setProfile(profile);
+		viewerAccess.setAccount(viewer);
+		viewerAccess.setRole(AccessRole.VIEWER);
+		viewerAccess.setStatus(AccessStatus.ACTIVE);
+		viewerAccess.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(viewerAccess);
+
+		// Accepted FAMILY member gets null aadhaarMasked in both list and details, with all other fields intact.
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].id").value(profileId.toString()))
+			.andExpect(jsonPath("$[0].mvId").value(mvId))
+			.andExpect(jsonPath("$[0].fullName").value("Deepak Verma"))
+			.andExpect(jsonPath("$[0].dob").value("1989-09-14"))
+			.andExpect(jsonPath("$[0].gender").value("MALE"))
+			.andExpect(jsonPath("$[0].relation").value("SELF"))
+			.andExpect(jsonPath("$[0].status").value("ACTIVE"))
+			.andExpect(jsonPath("$[0].role").value("FAMILY"))
+			.andExpect(jsonPath("$[0].aadhaarMasked").value(nullValue()));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(profileId.toString()))
+			.andExpect(jsonPath("$.mvId").value(mvId))
+			.andExpect(jsonPath("$.fullName").value("Deepak Verma"))
+			.andExpect(jsonPath("$.dob").value("1989-09-14"))
+			.andExpect(jsonPath("$.gender").value("MALE"))
+			.andExpect(jsonPath("$.relation").value("SELF"))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("FAMILY"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+
+		// OWNER still gets the masked Aadhaar in both endpoints.
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].role").value("OWNER"))
+			.andExpect(jsonPath("$[0].aadhaarMasked").value("XXXX XXXX 9012"));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 9012"));
+
+		// GUARDIAN gets the masked Aadhaar in both endpoints; VIEWER gets null in both.
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + guardianJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$[0].role").value("GUARDIAN"))
+			.andExpect(jsonPath("$[0].aadhaarMasked").value("XXXX XXXX 9012"));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + guardianJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.role").value("GUARDIAN"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 9012"));
+
+		mockMvc.perform(get("/api/profiles")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + viewerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$[0].role").value("VIEWER"))
+			.andExpect(jsonPath("$[0].aadhaarMasked").value(nullValue()));
+
+		mockMvc.perform(get("/api/profiles/" + profileId)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + viewerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.role").value("VIEWER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+	}
+
+	@Test
 	void duplicateAadhaarReturns409WithoutLeakingOwner() throws Exception {
 		Account accountA = createAccount("9876543210");
 		Account accountB = createAccount("9876543211");

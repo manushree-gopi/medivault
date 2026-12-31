@@ -232,6 +232,9 @@ public class ProfileService {
 	}
 
 	private ProfileResponse toProfileResponse(Profile profile, AccessRole role) {
+		String aadhaarMasked = (role == AccessRole.OWNER || role == AccessRole.GUARDIAN)
+			? aadhaarHmacService.maskLast4(profile.getAadhaarLast4())
+			: null;
 		return new ProfileResponse(
 			profile.getId(),
 			profile.getMvId(),
@@ -241,7 +244,7 @@ public class ProfileService {
 			profile.getRelation(),
 			profile.getStatus(),
 			role,
-			aadhaarHmacService.maskLast4(profile.getAadhaarLast4())
+			aadhaarMasked
 		);
 	}
 
