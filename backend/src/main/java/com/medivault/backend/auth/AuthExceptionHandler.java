@@ -1,5 +1,7 @@
 package com.medivault.backend.auth;
 
+import com.medivault.backend.access.AccessInviteController;
+import com.medivault.backend.access.ProfileAccessController;
 import com.medivault.backend.account.AccountController;
 import com.medivault.backend.hospital.AdminHospitalController;
 import com.medivault.backend.hospital.HospitalController;
@@ -16,13 +18,15 @@ import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
 
 /**
- * Shared REST exception handler formatting validation and status errors for auth, account, profile, and hospital endpoints.
+ * Shared REST exception handler formatting validation and status errors for auth, account, profile, access, and hospital endpoints.
  */
 @RestControllerAdvice(assignableTypes = {
 	OtpAuthController.class,
 	AuthController.class,
 	AccountController.class,
 	ProfileController.class,
+	ProfileAccessController.class,
+	AccessInviteController.class,
 	HospitalController.class,
 	HospitalPatientController.class,
 	AdminHospitalController.class

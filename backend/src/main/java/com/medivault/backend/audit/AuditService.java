@@ -16,6 +16,12 @@ public class AuditService {
 	public static final String VISIT_CREATED = "VISIT_CREATED";
 	public static final String VISIT_LIST_VIEWED_BY_HOSPITAL = "VISIT_LIST_VIEWED_BY_HOSPITAL";
 	public static final String VISIT_LIST_VIEWED_BY_PATIENT = "VISIT_LIST_VIEWED_BY_PATIENT";
+	public static final String PROFILE_ACCESS_SHARED = "PROFILE_ACCESS_SHARED";
+	public static final String PROFILE_ACCESS_UPDATED = "PROFILE_ACCESS_UPDATED";
+	public static final String PROFILE_ACCESS_CANCELLED = "PROFILE_ACCESS_CANCELLED";
+	public static final String PROFILE_ACCESS_REVOKED = "PROFILE_ACCESS_REVOKED";
+	public static final String PROFILE_ACCESS_ACCEPTED = "PROFILE_ACCESS_ACCEPTED";
+	public static final String PROFILE_ACCESS_DECLINED = "PROFILE_ACCESS_DECLINED";
 
 	private final AuditLogRepository auditLogRepository;
 
