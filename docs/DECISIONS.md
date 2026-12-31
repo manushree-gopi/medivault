@@ -42,10 +42,10 @@ The owner can share a profile with any mobile number (parents, guardian, or anyo
 
 A share starts as `PENDING` and gives no access until the invited person logs in and accepts it. If the mobile has no account, one is created at share time, and the response must be the same whether or not the account existed. The owner can cancel a pending invite and revoke accepted access, revoking takes effect on the very next request, and every view, grant, and revoke is written to an audit log.
 
-*Replaced in part by Decision 21; extended by Decision 11b (approved 2026-12-31, NOT built):* Decision 11b adds optional name and relation labels on a share (never logged or audited). Decision 21 replaces "Emergency Summary QR" with one unified QR type (full history by default with an optional from-to date range).
+*Replaced in part by Decision 21 (approved 2026-12-31, NOT built); extended by Decision 11b (approved 2026-12-31, built):* Decision 11b adds optional name and relation labels on a share (never logged or audited). Decision 21 replaces "Emergency Summary QR" with one unified QR type (full history by default with an optional from-to date range).
 
 ## 11b. Name and relation labels on a share
-*Status: approved 2026-12-31, NOT built.*
+*Status: approved 2026-12-31, built.*
 
 Extending Decision 11, the sharer may type an optional name (max 100 characters) and pick an optional relation (`Father`, `Mother`, `Spouse`, `Son`, `Daughter`, `Brother`, `Sister`, `Other`). Shown only to `OWNER` and `GUARDIAN`; the invited person does not see it. Never looked up from the other account, never logged or audited. No edit in the first version. No extra permission.
 
