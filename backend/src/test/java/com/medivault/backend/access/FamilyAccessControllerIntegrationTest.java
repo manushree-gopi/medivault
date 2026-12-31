@@ -59,6 +59,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
+import static org.hamcrest.Matchers.nullValue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
@@ -850,6 +851,394 @@ class FamilyAccessControllerIntegrationTest {
 
 		assertThat(output.getAll())
 			.doesNotContain(owner.getMobile(), family.getMobile(), "Kavya Sharma");
+	}
+
+	@Test
+	void shareLabelsAreReturnedToManagersPreservedOnPatchHiddenFromInvitesAndFamilyAndNeverLogged(
+		CapturedOutput output
+	) throws Exception {
+		Account owner = createAccount("9876543310");
+		Account guardian = createAccount("9876543311");
+		Account familyWithLabels = createAccount("9876543312");
+		Account familyWithoutLabels = createAccount("9876543313");
+		Account declineTarget = createAccount("9876543314");
+
+		String ownerJwt = issueAccessToken(owner);
+		String guardianJwt = issueAccessToken(guardian);
+		String familyWithLabelsJwt = issueAccessToken(familyWithLabels);
+		String declineTargetJwt = issueAccessToken(declineTarget);
+
+		UUID profileId = createProfile(ownerJwt, "Nandini Nair");
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		saveAccess(profile, guardian, AccessRole.GUARDIAN, AccessStatus.ACTIVE, owner);
+
+		String initialLabel = "Ramesh Sharma";
+		String declinedLabel = "Suresh Cousin";
+		String updatedLabel = "Papa Ji";
+
+		// Both labels set on POST -> returned to OWNER.
+		MvcResult shareWithLabels = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s",
+					  "sharedRelation": "FATHER"
+					}
+					""".formatted(familyWithLabels.getMobile(), initialLabel)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(initialLabel))
+			.andExpect(jsonPath("$.sharedRelation").value("FATHER"))
+			.andReturn();
+		UUID accessId1 = UUID.fromString(
+			objectMapper.readTree(shareWithLabels.getResponse().getContentAsString()).get("id").asText()
+		);
+
+		// Neither label set on POST -> nulls returned.
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"mobile\":\"" + familyWithoutLabels.getMobile() + "\"}"))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(nullValue()))
+			.andExpect(jsonPath("$.sharedRelation").value(nullValue()));
+
+		// OWNER and GUARDIAN both see labels (and nulls for unlabelled grants) in GET access list.
+		for (String managerJwt : List.of(ownerJwt, guardianJwt)) {
+			mockMvc.perform(get("/api/profiles/" + profileId + "/access")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + managerJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$", hasSize(4)))
+				.andExpect(jsonPath("$[0].role").value("OWNER"))
+				.andExpect(jsonPath("$[0].sharedName").value(nullValue()))
+				.andExpect(jsonPath("$[0].sharedRelation").value(nullValue()))
+				.andExpect(jsonPath("$[1].role").value("GUARDIAN"))
+				.andExpect(jsonPath("$[1].sharedName").value(nullValue()))
+				.andExpect(jsonPath("$[1].sharedRelation").value(nullValue()))
+				.andExpect(jsonPath("$[2].id").value(accessId1.toString()))
+				.andExpect(jsonPath("$[2].sharedName").value(initialLabel))
+				.andExpect(jsonPath("$[2].sharedRelation").value("FATHER"))
+				.andExpect(jsonPath("$[3].sharedName").value(nullValue()))
+				.andExpect(jsonPath("$[3].sharedRelation").value(nullValue()));
+		}
+
+		// Invite list hides labels.
+		MvcResult inviteListResult = mockMvc.perform(get("/api/access/invites")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyWithLabelsJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].id").value(accessId1.toString()))
+			.andExpect(jsonPath("$[0].sharedName").doesNotExist())
+			.andExpect(jsonPath("$[0].sharedRelation").doesNotExist())
+			.andReturn();
+		assertThat(inviteListResult.getResponse().getContentAsString())
+			.doesNotContain(initialLabel, "FATHER", "sharedName", "sharedRelation");
+
+		// Accept response hides labels.
+		MvcResult acceptResult = mockMvc.perform(post("/api/access/invites/" + accessId1 + "/accept")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyWithLabelsJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(accessId1.toString()))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.sharedName").doesNotExist())
+			.andExpect(jsonPath("$.sharedRelation").doesNotExist())
+			.andReturn();
+		assertThat(acceptResult.getResponse().getContentAsString())
+			.doesNotContain(initialLabel, "FATHER", "sharedName", "sharedRelation");
+
+		// Decline response returns 204 with empty body and hides labels.
+		MvcResult declineShare = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s",
+					  "sharedRelation": "BROTHER"
+					}
+					""".formatted(declineTarget.getMobile(), declinedLabel)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		UUID declineAccessId = UUID.fromString(
+			objectMapper.readTree(declineShare.getResponse().getContentAsString()).get("id").asText()
+		);
+		MvcResult declineResult = mockMvc.perform(post("/api/access/invites/" + declineAccessId + "/decline")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + declineTargetJwt))
+			.andExpect(status().isNoContent())
+			.andReturn();
+		assertThat(declineResult.getResponse().getContentAsString()).isEmpty();
+
+		// Active FAMILY member listing access grants gets 404.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + familyWithLabelsJwt))
+			.andExpect(status().isNotFound());
+
+		// PATCH permissions keeps existing labels and ignores any label fields in the payload.
+		mockMvc.perform(patch("/api/profiles/" + profileId + "/access/" + accessId1)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "canDownload": true,
+					  "sharedName": "Tampered Label",
+					  "sharedRelation": "OTHER"
+					}
+					"""))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.canDownload").value(true))
+			.andExpect(jsonPath("$.sharedName").value(initialLabel))
+			.andExpect(jsonPath("$.sharedRelation").value("FATHER"));
+
+		// Label-only PATCH fails validation with 400 and preserves existing labels.
+		mockMvc.perform(patch("/api/profiles/" + profileId + "/access/" + accessId1)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + guardianJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("{\"sharedName\":\"Tampered Label\"}"))
+			.andExpect(status().isBadRequest());
+
+		// Revoke then share again accepts new labels.
+		mockMvc.perform(delete("/api/profiles/" + profileId + "/access/" + accessId1)
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isNoContent());
+
+		MvcResult reshareResult = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s",
+					  "sharedRelation": "OTHER"
+					}
+					""".formatted(familyWithLabels.getMobile(), updatedLabel)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.status").value("PENDING"))
+			.andExpect(jsonPath("$.sharedName").value(updatedLabel))
+			.andExpect(jsonPath("$.sharedRelation").value("OTHER"))
+			.andReturn();
+		UUID accessId2 = UUID.fromString(
+			objectMapper.readTree(reshareResult.getResponse().getContentAsString()).get("id").asText()
+		);
+
+		mockMvc.perform(get("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(4)))
+			.andExpect(jsonPath("$[3].id").value(accessId2.toString()))
+			.andExpect(jsonPath("$[3].sharedName").value(updatedLabel))
+			.andExpect(jsonPath("$[3].sharedRelation").value("OTHER"));
+
+		// Verify toString() methods never expose labels.
+		ProfileAccess storedGrant = profileAccessRepository.findById(accessId2).orElseThrow();
+		ShareProfileAccessRequest req = new ShareProfileAccessRequest(
+			familyWithLabels.getMobile(),
+			true,
+			false,
+			false,
+			updatedLabel,
+			ShareRelation.OTHER
+		);
+		ProfileAccessResponse accessResponse = new ProfileAccessResponse(
+			accessId2,
+			profileId,
+			"XXXXXX3312",
+			AccessRole.FAMILY,
+			AccessStatus.PENDING,
+			true,
+			false,
+			false,
+			updatedLabel,
+			ShareRelation.OTHER,
+			storedGrant.getGrantedAt()
+		);
+		AcceptInviteResponse acceptResponse = new AcceptInviteResponse(
+			accessId2,
+			profileId,
+			"XXXXXX3312",
+			AccessRole.FAMILY,
+			AccessStatus.ACTIVE,
+			true,
+			false,
+			false,
+			storedGrant.getGrantedAt()
+		);
+		assertThat(storedGrant.toString()).doesNotContain(updatedLabel, "OTHER");
+		assertThat(req.toString()).doesNotContain(updatedLabel, "OTHER");
+		assertThat(accessResponse.toString()).doesNotContain(updatedLabel, "OTHER");
+		assertThat(acceptResponse.toString()).doesNotContain(updatedLabel, "OTHER");
+
+		// Verify audit_logs and captured application logs never contain share labels.
+		List<Map<String, Object>> auditRows = jdbcTemplate.queryForList("SELECT * FROM audit_logs");
+		for (Map<String, Object> row : auditRows) {
+			for (Object value : row.values()) {
+				if (value != null) {
+					assertThat(value.toString())
+						.doesNotContain(initialLabel, declinedLabel, updatedLabel, "FATHER", "BROTHER", "OTHER");
+				}
+			}
+		}
+
+		assertThat(output.getAll())
+			.doesNotContain(initialLabel, declinedLabel, updatedLabel, "Tampered Label");
+	}
+
+	@Test
+	void shareLabelsTrimBlankToNullAccept100CharsAndReject101OrUnknownRelationWithNoAccountOrGrant(
+		CapturedOutput output
+	) throws Exception {
+		Account owner = createAccount("9876543410");
+		Account trimTarget = createAccount("9876543411");
+		Account blankTarget = createAccount("9876543412");
+		Account maxLenTarget = createAccount("9876543413");
+		Account paddedMaxLenTarget = createAccount("9876543414");
+		Account longBlankTarget = createAccount("9876543415");
+
+		String ownerJwt = issueAccessToken(owner);
+		UUID profileId = createProfile(ownerJwt, "Vikram Menon");
+
+		String trimmedName = "Meenakshi Devi";
+		String exactly100 = "M".repeat(100);
+		String padded100 = "P".repeat(100);
+		String recognizableOver100 = "FakeShareNameAarav-" + "Z".repeat(82);
+		assertThat(recognizableOver100).hasSize(101);
+
+		// Leading/trailing whitespace is trimmed.
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "   %s   ",
+					  "sharedRelation": "MOTHER"
+					}
+					""".formatted(trimTarget.getMobile(), trimmedName)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(trimmedName))
+			.andExpect(jsonPath("$.sharedRelation").value("MOTHER"));
+
+		// Blank name becomes null (both short blank and >100 blank spaces).
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "   ",
+					  "sharedRelation": "SPOUSE"
+					}
+					""".formatted(blankTarget.getMobile())))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(nullValue()))
+			.andExpect(jsonPath("$.sharedRelation").value("SPOUSE"));
+
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s"
+					}
+					""".formatted(longBlankTarget.getMobile(), " ".repeat(101))))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(nullValue()));
+
+		// 100-character name is accepted.
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s",
+					  "sharedRelation": "DAUGHTER"
+					}
+					""".formatted(maxLenTarget.getMobile(), exactly100)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(exactly100))
+			.andExpect(jsonPath("$.sharedRelation").value("DAUGHTER"));
+
+		// 100-character name with leading and trailing spaces is accepted and stored trimmed.
+		MvcResult padded100Result = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "   %s   ",
+					  "sharedRelation": "SON"
+					}
+					""".formatted(paddedMaxLenTarget.getMobile(), padded100)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.sharedName").value(padded100))
+			.andExpect(jsonPath("$.sharedRelation").value("SON"))
+			.andReturn();
+		UUID paddedAccessId = UUID.fromString(
+			objectMapper.readTree(padded100Result.getResponse().getContentAsString()).get("id").asText()
+		);
+		assertThat(profileAccessRepository.findById(paddedAccessId).orElseThrow().getSharedName())
+			.isEqualTo(padded100);
+
+		long grantsBeforeInvalid = profileAccessRepository.count();
+
+		// 101-character recognisable fake name returns 400, creates no account/grant, and never appears in response or logs.
+		String mobileOver100 = "9876543451";
+		MvcResult over100Result = mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "%s"
+					}
+					""".formatted(mobileOver100, recognizableOver100)))
+			.andExpect(status().isBadRequest())
+			.andReturn();
+		assertThat(over100Result.getResponse().getContentAsString())
+			.doesNotContain("FakeShareNameAarav", recognizableOver100);
+		assertThat(accountRepository.findByMobile(mobileOver100)).isEmpty();
+
+		// Unknown relation returns 400 and creates no account or grant.
+		String mobileUnknownRelation = "9876543453";
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedName": "Valid Name",
+					  "sharedRelation": "COUSIN"
+					}
+					""".formatted(mobileUnknownRelation)))
+			.andExpect(status().isBadRequest());
+		assertThat(accountRepository.findByMobile(mobileUnknownRelation)).isEmpty();
+
+		String mobileWrongCaseRelation = "9876543454";
+		mockMvc.perform(post("/api/profiles/" + profileId + "/access")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mobile": "%s",
+					  "sharedRelation": "Father"
+					}
+					""".formatted(mobileWrongCaseRelation)))
+			.andExpect(status().isBadRequest());
+		assertThat(accountRepository.findByMobile(mobileWrongCaseRelation)).isEmpty();
+
+		assertThat(profileAccessRepository.count()).isEqualTo(grantsBeforeInvalid);
+		assertThat(output.getAll())
+			.doesNotContain(
+				trimmedName,
+				exactly100,
+				padded100,
+				"FakeShareNameAarav",
+				recognizableOver100,
+				"Valid Name",
+				"Vikram Menon"
+			);
 	}
 
 	private UUID createProfile(String ownerJwt, String fullName) throws Exception {

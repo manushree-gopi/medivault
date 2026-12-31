@@ -37,7 +37,7 @@ public class AccessInviteController {
 	 * Accepts a PENDING invite belonging to the authenticated caller and activates access.
 	 */
 	@PostMapping("/{accessId}/accept")
-	public ProfileAccessResponse acceptInvite(
+	public AcceptInviteResponse acceptInvite(
 		@AuthenticationPrincipal Jwt jwt,
 		@PathVariable UUID accessId
 	) {

@@ -73,6 +73,8 @@ public class ProfileAccessService {
 		grant.setCanView(request.canView() != null ? request.canView() : true);
 		grant.setCanDownload(Boolean.TRUE.equals(request.canDownload()));
 		grant.setCanGenerateQr(Boolean.TRUE.equals(request.canGenerateQr()));
+		grant.setSharedName(request.sharedName());
+		grant.setSharedRelation(request.sharedRelation());
 		grant.setStatus(AccessStatus.PENDING);
 		grant.setGrantedByAccount(caller);
 
@@ -166,14 +168,14 @@ public class ProfileAccessService {
 	 * Activates a PENDING invite belonging to the authenticated caller and writes an accept audit entry.
 	 */
 	@Transactional
-	public ProfileAccessResponse acceptInvite(UUID accountId, UUID accessId) {
+	public AcceptInviteResponse acceptInvite(UUID accountId, UUID accessId) {
 		Account caller = requireAccount(accountId);
 		ProfileAccess invite = requirePendingInviteForAccount(accountId, accessId);
 
 		invite.setStatus(AccessStatus.ACTIVE);
 		ProfileAccess saved = profileAccessRepository.saveAndFlush(invite);
 		auditService.log(caller, null, saved.getProfile().getId(), AuditService.PROFILE_ACCESS_ACCEPTED);
-		return toAccessResponse(saved, saved.getAccount().getMobile());
+		return toAcceptInviteResponse(saved, saved.getAccount().getMobile());
 	}
 
 	/**
@@ -234,6 +236,22 @@ public class ProfileAccessService {
 
 	private static ProfileAccessResponse toAccessResponse(ProfileAccess grant, String mobile) {
 		return new ProfileAccessResponse(
+			grant.getId(),
+			grant.getProfile().getId(),
+			maskMobile(mobile),
+			grant.getRole(),
+			grant.getStatus(),
+			grant.isCanView(),
+			grant.isCanDownload(),
+			grant.isCanGenerateQr(),
+			grant.getSharedName(),
+			grant.getSharedRelation(),
+			grant.getGrantedAt()
+		);
+	}
+
+	private static AcceptInviteResponse toAcceptInviteResponse(ProfileAccess grant, String mobile) {
+		return new AcceptInviteResponse(
 			grant.getId(),
 			grant.getProfile().getId(),
 			maskMobile(mobile),
