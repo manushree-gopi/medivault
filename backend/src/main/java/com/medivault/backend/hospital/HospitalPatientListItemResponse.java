@@ -1,7 +1,5 @@
 package com.medivault.backend.hospital;
 
-import com.medivault.backend.profile.ProfileStatus;
-
 import java.time.Instant;
 import java.util.UUID;
 
@@ -12,8 +10,10 @@ public record HospitalPatientListItemResponse(
 	UUID profileId,
 	String mvId,
 	String fullName,
-	ProfileStatus status,
-	Instant linkedAt
+	String status,
+	Instant linkedAt,
+	String deskName,
+	String hospitalPatientId
 ) {
 
 	@Override

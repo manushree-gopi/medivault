@@ -935,6 +935,7 @@ class HospitalPatientControllerIntegrationTest {
 		link.setProfile(legacyProfile);
 		link.setStatus(HospitalPatientLinkStatus.ACTIVE);
 		link.setLinkedByStaff(frontDeskStaff);
+		link.setConfirmedAt(Instant.now());
 		hospitalPatientLinkRepository.saveAndFlush(link);
 
 		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients")
@@ -1065,6 +1066,169 @@ class HospitalPatientControllerIntegrationTest {
 		assertConfirmedDeskLinkWithNullSecondaryFields(UUID.fromString(adminProfileId));
 	}
 
+	@Test
+	void unconfirmedLinkHidesMvIdAndStoredNameInHospitalPatientListWithRoleScopedProfileId(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account frontDeskB = createAccount("9876543212");
+		Account doctorB = createAccount("9876543213");
+		Account nurseB = createAccount("9876543214");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String frontDeskBJwt = issueAccessToken(frontDeskB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String nurseBJwt = issueAccessToken(nurseB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-UNCONF-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-UNCONF-B");
+		HospitalStaff frontDeskBStaff = addStaff(adminBJwt, hospitalBId, frontDeskB.getMobile(), "Desk B", HospitalRole.FRONT_DESK);
+		addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. B", HospitalRole.DOCTOR);
+		addStaff(adminBJwt, hospitalBId, nurseB.getMobile(), "Nurse B", HospitalRole.NURSE);
+
+		String storedMobile = "9666666661";
+		String storedAadhaar = "012345678921";
+		String storedName = "Priya Stored Name";
+		String priyaId = createHospitalPatient(adminAJwt, hospitalAId, storedName, "1990-05-10", storedMobile, storedAadhaar);
+		Profile priyaProfile = profileRepository.findById(UUID.fromString(priyaId)).orElseThrow();
+
+		String localConfirmedName = "Confirmed Local Patient";
+		String localConfirmedMobile = "9666666662";
+		String localConfirmedAadhaar = "012345678922";
+		String localConfirmedId = createHospitalPatient(frontDeskBJwt, hospitalBId, localConfirmedName, "1988-02-14", localConfirmedMobile, localConfirmedAadhaar);
+		Profile localConfirmedProfile = profileRepository.findById(UUID.fromString(localConfirmedId)).orElseThrow();
+
+		Hospital hospitalB = hospitalRepository.findById(hospitalBId).orElseThrow();
+		String hospitalPatientId = "HP-8XM3K9PL";
+		String deskTypedName = "Priya Desk Typed";
+		HospitalPatientLink unconfirmedLink = new HospitalPatientLink();
+		unconfirmedLink.setHospital(hospitalB);
+		unconfirmedLink.setProfile(priyaProfile);
+		unconfirmedLink.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		unconfirmedLink.setLinkedByStaff(frontDeskBStaff);
+		unconfirmedLink.setLinkedAt(Instant.now().plusSeconds(5));
+		unconfirmedLink.setHospitalPatientId(hospitalPatientId);
+		unconfirmedLink.setDeskName(deskTypedName);
+		unconfirmedLink.setConfirmedAt(null);
+		unconfirmedLink = hospitalPatientLinkRepository.saveAndFlush(unconfirmedLink);
+
+		// FRONT_DESK and HOSPITAL_ADMIN: unconfirmed row hides profileId, mvId, fullName, and ProfileStatus.
+		for (String deskJwt : new String[]{frontDeskBJwt, adminBJwt}) {
+			MvcResult result = mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + deskJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(2)))
+				.andExpect(jsonPath("$.content[0].profileId").value(nullValue()))
+				.andExpect(jsonPath("$.content[0].mvId").value(nullValue()))
+				.andExpect(jsonPath("$.content[0].fullName").value(nullValue()))
+				.andExpect(jsonPath("$.content[0].status").value("Not linked yet"))
+				.andExpect(jsonPath("$.content[0].linkedAt").isNotEmpty())
+				.andExpect(jsonPath("$.content[0].deskName").value(deskTypedName))
+				.andExpect(jsonPath("$.content[0].hospitalPatientId").value(hospitalPatientId))
+				.andExpect(jsonPath("$.content[1].profileId").value(localConfirmedId))
+				.andExpect(jsonPath("$.content[1].mvId").value(localConfirmedProfile.getMvId()))
+				.andExpect(jsonPath("$.content[1].fullName").value(localConfirmedName))
+				.andExpect(jsonPath("$.content[1].status").value("UNCLAIMED"))
+				.andExpect(jsonPath("$.content[1].deskName").value(nullValue()))
+				.andExpect(jsonPath("$.content[1].hospitalPatientId").value(nullValue()))
+				.andReturn();
+
+			assertUnconfirmedItemHasNoStoredData(
+				result.getResponse().getContentAsString(),
+				priyaProfile,
+				storedName,
+				storedMobile,
+				storedAadhaar,
+				false
+			);
+		}
+
+		// DOCTOR and NURSE: unconfirmed row returns profileId (for Visits button) and still hides mvId, fullName, and ProfileStatus.
+		for (String clinicalJwt : new String[]{doctorBJwt, nurseBJwt}) {
+			MvcResult result = mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + clinicalJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(2)))
+				.andExpect(jsonPath("$.content[0].profileId").value(priyaId))
+				.andExpect(jsonPath("$.content[0].mvId").value(nullValue()))
+				.andExpect(jsonPath("$.content[0].fullName").value(nullValue()))
+				.andExpect(jsonPath("$.content[0].status").value("Not linked yet"))
+				.andExpect(jsonPath("$.content[0].linkedAt").isNotEmpty())
+				.andExpect(jsonPath("$.content[0].deskName").value(deskTypedName))
+				.andExpect(jsonPath("$.content[0].hospitalPatientId").value(hospitalPatientId))
+				.andExpect(jsonPath("$.content[1].profileId").value(localConfirmedId))
+				.andExpect(jsonPath("$.content[1].mvId").value(localConfirmedProfile.getMvId()))
+				.andExpect(jsonPath("$.content[1].fullName").value(localConfirmedName))
+				.andExpect(jsonPath("$.content[1].status").value("UNCLAIMED"))
+				.andReturn();
+
+			assertUnconfirmedItemHasNoStoredData(
+				result.getResponse().getContentAsString(),
+				priyaProfile,
+				storedName,
+				storedMobile,
+				storedAadhaar,
+				true
+			);
+		}
+
+		// Once confirmed, all roles see the stored profileId, mvId, fullName, and ProfileStatus.
+		unconfirmedLink.setConfirmedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(unconfirmedLink);
+
+		for (String allowedJwt : new String[]{frontDeskBJwt, adminBJwt, doctorBJwt, nurseBJwt}) {
+			mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + allowedJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(2)))
+				.andExpect(jsonPath("$.content[0].profileId").value(priyaId))
+				.andExpect(jsonPath("$.content[0].mvId").value(priyaProfile.getMvId()))
+				.andExpect(jsonPath("$.content[0].fullName").value(storedName))
+				.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"))
+				.andExpect(jsonPath("$.content[0].deskName").value(deskTypedName))
+				.andExpect(jsonPath("$.content[0].hospitalPatientId").value(hospitalPatientId));
+		}
+
+		assertThat(output.getAll())
+			.doesNotContain(
+				storedName,
+				deskTypedName,
+				localConfirmedName,
+				priyaProfile.getMvId(),
+				localConfirmedProfile.getMvId(),
+				storedMobile,
+				localConfirmedMobile,
+				storedAadhaar,
+				localConfirmedAadhaar,
+				hospitalPatientId
+			);
+	}
+
+	private void assertUnconfirmedItemHasNoStoredData(
+		String responseBody,
+		Profile hiddenProfile,
+		String storedName,
+		String storedMobile,
+		String storedAadhaar,
+		boolean expectProfileId
+	) throws Exception {
+		JsonNode root = objectMapper.readTree(responseBody);
+		JsonNode unconfirmedItem = root.get("content").get(0);
+		List<String> fieldNames = new ArrayList<>();
+		unconfirmedItem.fieldNames().forEachRemaining(fieldNames::add);
+		assertThat(fieldNames).containsExactlyInAnyOrder(
+			"profileId", "mvId", "fullName", "status", "linkedAt", "deskName", "hospitalPatientId"
+		);
+		String itemJson = unconfirmedItem.toString();
+		assertThat(itemJson)
+			.doesNotContain(hiddenProfile.getMvId(), storedName, storedMobile, storedAadhaar, "UNCLAIMED", "ACTIVE");
+		if (!expectProfileId) {
+			assertThat(itemJson).doesNotContain(hiddenProfile.getId().toString());
+		}
+	}
+
 	private void assertConfirmedDeskLinkWithNullSecondaryFields(UUID profileId) {
 		List<HospitalPatientLink> links = hospitalPatientLinkRepository.findByProfile_Id(profileId);
 		assertThat(links).hasSize(1);
@@ -1080,7 +1244,9 @@ class HospitalPatientControllerIntegrationTest {
 		for (JsonNode item : root.get("content")) {
 			List<String> fieldNames = new ArrayList<>();
 			item.fieldNames().forEachRemaining(fieldNames::add);
-			assertThat(fieldNames).containsExactlyInAnyOrder("profileId", "mvId", "fullName", "status", "linkedAt");
+			assertThat(fieldNames).containsExactlyInAnyOrder(
+				"profileId", "mvId", "fullName", "status", "linkedAt", "deskName", "hospitalPatientId"
+			);
 		}
 		assertThat(responseBody).doesNotContain("dob", "aadhaar", "aadhaarMasked", "aadhaarLast4", "aadhaarHash", "contactMobile", "gender");
 		for (String forbidden : forbiddenFragments) {

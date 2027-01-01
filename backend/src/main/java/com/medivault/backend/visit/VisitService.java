@@ -153,7 +153,7 @@ public class VisitService {
 		}
 		validatePagination(page, size);
 
-		Page<Visit> visitPage = visitRepository.findByProfileIdWithDetails(
+		Page<Visit> visitPage = visitRepository.findConfirmedByProfileIdWithDetails(
 			profileId,
 			PageRequest.of(page, size)
 		);

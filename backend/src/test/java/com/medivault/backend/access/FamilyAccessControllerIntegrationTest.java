@@ -1316,6 +1316,7 @@ class FamilyAccessControllerIntegrationTest {
 		link.setHospital(hospital);
 		link.setProfile(profile);
 		link.setLinkedByStaff(doctorStaff);
+		link.setConfirmedAt(Instant.now());
 		hospitalPatientLinkRepository.saveAndFlush(link);
 
 		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profile.getId() + "/visits")
