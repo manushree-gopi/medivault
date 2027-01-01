@@ -30,6 +30,7 @@ import java.util.UUID;
 public class HospitalPatientService {
 
 	static final int MAX_PAGE_SIZE = 50;
+	static final String UNCONFIRMED_LINK_STATUS_TEXT = "Not linked yet";
 	private static final String HOSPITAL_NOT_FOUND_MESSAGE = "Hospital not found";
 	private static final String DUPLICATE_PROFILE_MESSAGE = "A matching profile already exists";
 	private static final Set<HospitalRole> CREATE_ALLOWED_ROLES = EnumSet.of(
@@ -39,6 +40,10 @@ public class HospitalPatientService {
 	private static final Set<HospitalRole> LIST_ALLOWED_ROLES = EnumSet.of(
 		HospitalRole.FRONT_DESK,
 		HospitalRole.HOSPITAL_ADMIN,
+		HospitalRole.DOCTOR,
+		HospitalRole.NURSE
+	);
+	private static final Set<HospitalRole> CLINICAL_LIST_ROLES = EnumSet.of(
 		HospitalRole.DOCTOR,
 		HospitalRole.NURSE
 	);
@@ -88,7 +93,7 @@ public class HospitalPatientService {
 	 */
 	@Transactional(readOnly = true)
 	public HospitalPatientPageResponse listPatients(UUID accountId, UUID hospitalId, int page, int size) {
-		requireAuthorizedStaff(accountId, hospitalId, LIST_ALLOWED_ROLES);
+		AuthorizedCaller caller = requireAuthorizedStaff(accountId, hospitalId, LIST_ALLOWED_ROLES);
 		if (page < 0) {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Page must be 0 or greater");
 		}
@@ -96,6 +101,7 @@ public class HospitalPatientService {
 			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Size must be between 1 and 50");
 		}
 
+		boolean includeUnconfirmedProfileId = CLINICAL_LIST_ROLES.contains(caller.staff().getRole());
 		Page<HospitalPatientLink> linkPage = hospitalPatientLinkRepository.findByHospitalIdAndStatusWithProfile(
 			hospitalId,
 			HospitalPatientLinkStatus.ACTIVE,
@@ -103,7 +109,7 @@ public class HospitalPatientService {
 		);
 		List<HospitalPatientListItemResponse> items = linkPage.getContent()
 			.stream()
-			.map(HospitalPatientService::toListItem)
+			.map(link -> toListItem(link, includeUnconfirmedProfileId))
 			.toList();
 
 		return new HospitalPatientPageResponse(
@@ -205,14 +211,30 @@ public class HospitalPatientService {
 		return new AuthorizedCaller(account, staff);
 	}
 
-	private static HospitalPatientListItemResponse toListItem(HospitalPatientLink link) {
+	private static HospitalPatientListItemResponse toListItem(
+		HospitalPatientLink link,
+		boolean includeUnconfirmedProfileId
+	) {
 		Profile profile = link.getProfile();
+		if (link.getConfirmedAt() == null) {
+			return new HospitalPatientListItemResponse(
+				includeUnconfirmedProfileId ? profile.getId() : null,
+				null,
+				null,
+				UNCONFIRMED_LINK_STATUS_TEXT,
+				link.getLinkedAt(),
+				link.getDeskName(),
+				link.getHospitalPatientId()
+			);
+		}
 		return new HospitalPatientListItemResponse(
 			profile.getId(),
 			profile.getMvId(),
 			profile.getFullName(),
-			profile.getStatus(),
-			link.getLinkedAt()
+			profile.getStatus().name(),
+			link.getLinkedAt(),
+			link.getDeskName(),
+			link.getHospitalPatientId()
 		);
 	}
 

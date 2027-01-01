@@ -742,6 +742,7 @@ class VisitControllerIntegrationTest {
 		linkB.setHospital(hospitalB);
 		linkB.setProfile(profile);
 		linkB.setLinkedByStaff(doctorBStaff);
+		linkB.setConfirmedAt(Instant.now());
 		hospitalPatientLinkRepository.saveAndFlush(linkB);
 
 		createVisit(doctorBJwt, hospitalBId, profileId, yesterday, "Sore throat", "Pharyngitis");
@@ -1150,6 +1151,223 @@ class VisitControllerIntegrationTest {
 			.containsExactly(owner.getId(), owner.getId(), viewOnFamily.getId());
 	}
 
+	@Test
+	void unconfirmedLinkHidesVisitsFromPatientAndFamilyUntilConfirmedAndDoctorCanStillAddVisits(
+		CapturedOutput output
+	) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account doctorB = createAccount("9876543212");
+		Account nurseB = createAccount("9876543213");
+		Account owner = createAccount("9777777771");
+		Account familyViewer = createAccount("9777777772");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String nurseBJwt = issueAccessToken(nurseB);
+		String ownerJwt = issueAccessToken(owner);
+		String familyViewerJwt = issueAccessToken(familyViewer);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-UNC-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-UNC-B");
+		HospitalStaff doctorBStaff = addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. Bose", HospitalRole.DOCTOR);
+		addStaff(adminBJwt, hospitalBId, nurseB.getMobile(), "Nurse Nina", HospitalRole.NURSE);
+
+		String demoAadhaar = "090000001010";
+		String patientName = "Kavita Sharma";
+		UUID profileId = createHospitalPatient(adminAJwt, hospitalAId, patientName, "1991-04-18", owner.getMobile(), demoAadhaar);
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1991-04-18",
+					  "aadhaar": "%s"
+					}
+					""".formatted(profile.getMvId(), demoAadhaar)))
+			.andExpect(status().isOk());
+
+		ProfileAccess familyAccess = new ProfileAccess();
+		familyAccess.setProfile(profile);
+		familyAccess.setAccount(familyViewer);
+		familyAccess.setRole(AccessRole.FAMILY);
+		familyAccess.setCanView(true);
+		familyAccess.setStatus(AccessStatus.ACTIVE);
+		familyAccess.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(familyAccess);
+
+		Hospital hospitalB = hospitalRepository.findById(hospitalBId).orElseThrow();
+		String hospitalPatientId = "HP-7QK4M2XD";
+		String deskName = "Kavita S";
+		HospitalPatientLink unconfirmedLinkB = new HospitalPatientLink();
+		unconfirmedLinkB.setHospital(hospitalB);
+		unconfirmedLinkB.setProfile(profile);
+		unconfirmedLinkB.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		unconfirmedLinkB.setLinkedByStaff(doctorBStaff);
+		unconfirmedLinkB.setHospitalPatientId(hospitalPatientId);
+		unconfirmedLinkB.setDeskName(deskName);
+		unconfirmedLinkB.setConfirmedAt(null);
+		unconfirmedLinkB = hospitalPatientLinkRepository.saveAndFlush(unconfirmedLinkB);
+
+		// Doctor at Hospital B can still add and read visits on an unconfirmed ACTIVE link.
+		UUID visitBId = createVisitAndReturnId(
+			doctorBJwt,
+			hospitalBId,
+			profileId,
+			LocalDate.now(),
+			"Acute migraine",
+			"Migraine without aura"
+		);
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].id").value(visitBId.toString()));
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + nurseBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)));
+
+		// While unconfirmed, OWNER and FAMILY (with View access) do not see Hospital B's visit on timeline or by ID.
+		for (String readerJwt : new String[]{ownerJwt, familyViewerJwt}) {
+			mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + readerJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(0)))
+				.andExpect(jsonPath("$.totalElements").value(0))
+				.andExpect(jsonPath("$.totalPages").value(0));
+
+			mockMvc.perform(get("/api/profiles/" + profileId + "/visits/" + visitBId)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + readerJwt))
+				.andExpect(status().isNotFound());
+		}
+
+		// After setting confirmed_at, both OWNER and FAMILY (with View access) see the visit.
+		unconfirmedLinkB.setConfirmedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(unconfirmedLinkB);
+
+		for (String readerJwt : new String[]{ownerJwt, familyViewerJwt}) {
+			mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + readerJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(1)))
+				.andExpect(jsonPath("$.totalElements").value(1))
+				.andExpect(jsonPath("$.content[0].id").value(visitBId.toString()))
+				.andExpect(jsonPath("$.content[0].hospitalName").value("Hospital B"));
+		}
+
+		assertThat(output.getAll())
+			.doesNotContain(
+				patientName,
+				deskName,
+				profile.getMvId(),
+				owner.getMobile(),
+				familyViewer.getMobile(),
+				hospitalPatientId,
+				"Acute migraine",
+				"Migraine without aura"
+			);
+	}
+
+	@Test
+	void patientAndFamilySeeOnlyConfirmedHospitalVisitsWhenOneOfTwoHospitalsIsUnconfirmed() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account doctorA = createAccount("9876543211");
+		Account adminB = createAccount("9876543212");
+		Account doctorB = createAccount("9876543213");
+		Account owner = createAccount("9888888881");
+		Account familyViewer = createAccount("9888888882");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String doctorAJwt = issueAccessToken(doctorA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String ownerJwt = issueAccessToken(owner);
+		String familyViewerJwt = issueAccessToken(familyViewer);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Confirmed Hospital", "REG-TWO-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Unconfirmed Hospital", "REG-TWO-B");
+
+		addStaff(adminAJwt, hospitalAId, doctorA.getMobile(), "Dr. Asha", HospitalRole.DOCTOR);
+		HospitalStaff doctorBStaff = addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. Vikram", HospitalRole.DOCTOR);
+
+		String demoAadhaar = "090000001011";
+		UUID profileId = createHospitalPatient(adminAJwt, hospitalAId, "Ramesh Nair", "1986-09-12", owner.getMobile(), demoAadhaar);
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1986-09-12",
+					  "aadhaar": "%s"
+					}
+					""".formatted(profile.getMvId(), demoAadhaar)))
+			.andExpect(status().isOk());
+
+		ProfileAccess familyAccess = new ProfileAccess();
+		familyAccess.setProfile(profile);
+		familyAccess.setAccount(familyViewer);
+		familyAccess.setRole(AccessRole.FAMILY);
+		familyAccess.setCanView(true);
+		familyAccess.setStatus(AccessStatus.ACTIVE);
+		familyAccess.setGrantedByAccount(owner);
+		profileAccessRepository.saveAndFlush(familyAccess);
+
+		Hospital hospitalB = hospitalRepository.findById(hospitalBId).orElseThrow();
+		HospitalPatientLink unconfirmedLinkB = new HospitalPatientLink();
+		unconfirmedLinkB.setHospital(hospitalB);
+		unconfirmedLinkB.setProfile(profile);
+		unconfirmedLinkB.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		unconfirmedLinkB.setLinkedByStaff(doctorBStaff);
+		unconfirmedLinkB.setHospitalPatientId("HP-2HOSP99");
+		unconfirmedLinkB.setDeskName("Ramesh N");
+		unconfirmedLinkB.setConfirmedAt(null);
+		hospitalPatientLinkRepository.saveAndFlush(unconfirmedLinkB);
+
+		LocalDate yesterday = LocalDate.now().minusDays(1);
+		LocalDate today = LocalDate.now();
+		UUID visitAId = createVisitAndReturnId(doctorAJwt, hospitalAId, profileId, yesterday, "Confirmed fever", "Viral fever");
+		UUID visitBId = createVisitAndReturnId(doctorBJwt, hospitalBId, profileId, today, "Unconfirmed sprain", "Ankle sprain");
+
+		for (String readerJwt : new String[]{ownerJwt, familyViewerJwt}) {
+			MvcResult result = mockMvc.perform(get("/api/profiles/" + profileId + "/visits?page=0&size=20")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + readerJwt))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.content", hasSize(1)))
+				.andExpect(jsonPath("$.totalElements").value(1))
+				.andExpect(jsonPath("$.totalPages").value(1))
+				.andExpect(jsonPath("$.content[0].id").value(visitAId.toString()))
+				.andExpect(jsonPath("$.content[0].hospitalName").value("Confirmed Hospital"))
+				.andExpect(jsonPath("$.content[0].chiefComplaint").value("Confirmed fever"))
+				.andReturn();
+
+			assertThat(result.getResponse().getContentAsString())
+				.doesNotContain(visitBId.toString(), "Unconfirmed Hospital", "Unconfirmed sprain", "Ankle sprain", "Dr. Vikram");
+
+			mockMvc.perform(get("/api/profiles/" + profileId + "/visits/" + visitBId)
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + readerJwt))
+				.andExpect(status().isNotFound());
+		}
+
+		// Hospital B doctor still sees Hospital B's visit via hospital endpoint.
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].id").value(visitBId.toString()));
+	}
+
 	private void createVisit(
 		String doctorJwt,
 		UUID hospitalId,
@@ -1158,7 +1376,18 @@ class VisitControllerIntegrationTest {
 		String chiefComplaint,
 		String diagnosis
 	) throws Exception {
-		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
+		createVisitAndReturnId(doctorJwt, hospitalId, profileId, visitDate, chiefComplaint, diagnosis);
+	}
+
+	private UUID createVisitAndReturnId(
+		String doctorJwt,
+		UUID hospitalId,
+		UUID profileId,
+		LocalDate visitDate,
+		String chiefComplaint,
+		String diagnosis
+	) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients/" + profileId + "/visits")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorJwt)
 				.contentType(MediaType.APPLICATION_JSON)
 				.content("""
@@ -1175,7 +1404,9 @@ class VisitControllerIntegrationTest {
 					  ]
 					}
 					""".formatted(visitDate, chiefComplaint, diagnosis)))
-			.andExpect(status().isCreated());
+			.andExpect(status().isCreated())
+			.andReturn();
+		return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
 	}
 
 	private UUID createHospitalPatient(

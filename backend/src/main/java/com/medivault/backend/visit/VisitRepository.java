@@ -40,14 +40,26 @@ public interface VisitRepository extends JpaRepository<Visit, UUID> {
 			join fetch v.hospital h
 			join fetch v.doctorStaff d
 			where v.profile.id = :profileId
+			  and exists (
+			      select 1 from HospitalPatientLink l
+			      where l.hospital.id = v.hospital.id
+			        and l.profile.id = v.profile.id
+			        and l.confirmedAt is not null
+			  )
 			order by v.visitDate desc, v.createdAt desc, v.id desc
 			""",
 		countQuery = """
 			select count(v) from Visit v
 			where v.profile.id = :profileId
+			  and exists (
+			      select 1 from HospitalPatientLink l
+			      where l.hospital.id = v.hospital.id
+			        and l.profile.id = v.profile.id
+			        and l.confirmedAt is not null
+			  )
 			"""
 	)
-	Page<Visit> findByProfileIdWithDetails(
+	Page<Visit> findConfirmedByProfileIdWithDetails(
 		@Param("profileId") UUID profileId,
 		Pageable pageable
 	);
