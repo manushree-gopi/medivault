@@ -120,17 +120,16 @@ public class HospitalPatientService {
 		CreateHospitalPatientRequest request
 	) {
 		AuthorizedCaller caller = requireAuthorizedStaff(accountId, hospitalId, CREATE_ALLOWED_ROLES);
+		if (request.aadhaar() == null || request.aadhaar().isBlank()) {
+			throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Demo Aadhaar is required");
+		}
 		aadhaarHmacService.validateDemoAadhaar(request.aadhaar());
 
 		String trimmedName = request.fullName().trim();
-		String aadhaarHash = null;
-		String aadhaarLast4 = null;
-		if (request.aadhaar() != null) {
-			aadhaarHash = aadhaarHmacService.hash(request.aadhaar());
-			aadhaarLast4 = request.aadhaar().substring(8);
-			if (profileRepository.findByAadhaarHash(aadhaarHash).isPresent()) {
-				throw new ResponseStatusException(HttpStatus.CONFLICT, DUPLICATE_PROFILE_MESSAGE);
-			}
+		String aadhaarHash = aadhaarHmacService.hash(request.aadhaar());
+		String aadhaarLast4 = request.aadhaar().substring(8);
+		if (profileRepository.findByAadhaarHash(aadhaarHash).isPresent()) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, DUPLICATE_PROFILE_MESSAGE);
 		}
 
 		if (profileRepository.existsDuplicateByContactMobileAndDobAndFullNameIgnoreCase(

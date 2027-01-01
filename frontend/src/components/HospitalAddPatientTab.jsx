@@ -39,7 +39,7 @@ function validatePatientForm(values, todayIso) {
     errors.contactMobile = mobileError;
   }
 
-  const aadhaarError = validateDemoAadhaar(values.aadhaar);
+  const aadhaarError = validateDemoAadhaar(values.aadhaar, { required: true });
   if (aadhaarError) {
     errors.aadhaar = aadhaarError;
   }
@@ -257,10 +257,11 @@ export function HospitalAddPatientTab({ hospitalId }) {
             type="text"
             inputMode="numeric"
             maxLength={12}
-            placeholder="Optional, 12 digits starting with 0"
+            placeholder="12 digits starting with 0"
             value={values.aadhaar}
             onChange={(event) => updateField('aadhaar', event.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
+            required
           />
           {fieldErrors.aadhaar && <p className="mt-1 text-xs text-red-700">{fieldErrors.aadhaar}</p>}
         </div>

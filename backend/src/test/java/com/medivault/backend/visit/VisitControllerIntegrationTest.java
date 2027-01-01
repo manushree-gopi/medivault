@@ -144,6 +144,8 @@ class VisitControllerIntegrationTest {
 	@Qualifier("requestMappingHandlerMapping")
 	private RequestMappingHandlerMapping handlerMapping;
 
+	private int nextDemoAadhaarSuffix = 1;
+
 	@AfterAll
 	static void restoreTimeZone() {
 		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
@@ -162,6 +164,7 @@ class VisitControllerIntegrationTest {
 
 	@BeforeEach
 	void cleanTables() {
+		nextDemoAadhaarSuffix = 1;
 		jdbcTemplate.execute(
 			"TRUNCATE TABLE prescription_items, visits, refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
 		);
@@ -705,7 +708,8 @@ class VisitControllerIntegrationTest {
 		HospitalStaff doctorBStaff = addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. Bose", HospitalRole.DOCTOR);
 
 		// Hospital A creates an UNCLAIMED profile and records a visit BEFORE the patient claims it.
-		UUID profileId = createHospitalPatient(adminAJwt, hospitalAId, "Rohan Verma", "1992-05-05", patientAccount.getMobile());
+		String demoAadhaar = "090000001001";
+		UUID profileId = createHospitalPatient(adminAJwt, hospitalAId, "Rohan Verma", "1992-05-05", patientAccount.getMobile(), demoAadhaar);
 		LocalDate twoDaysAgo = LocalDate.now().minusDays(2);
 		LocalDate yesterday = LocalDate.now().minusDays(1);
 		LocalDate today = LocalDate.now();
@@ -717,7 +721,7 @@ class VisitControllerIntegrationTest {
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
 			.andExpect(status().isNotFound());
 
-		// Patient claims the profile via MV-ID + DOB.
+		// Patient claims the profile via MV-ID + DOB + demo Aadhaar.
 		Profile profile = profileRepository.findById(profileId).orElseThrow();
 		mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
@@ -725,9 +729,10 @@ class VisitControllerIntegrationTest {
 				.content("""
 					{
 					  "mvId": "%s",
-					  "dob": "1992-05-05"
+					  "dob": "1992-05-05",
+					  "aadhaar": "%s"
 					}
-					""".formatted(profile.getMvId())))
+					""".formatted(profile.getMvId(), demoAadhaar)))
 			.andExpect(status().isOk())
 			.andExpect(jsonPath("$.status").value("ACTIVE"));
 
@@ -896,7 +901,8 @@ class VisitControllerIntegrationTest {
 		);
 		addStaff(adminJwt, hospitalId, nurse.getMobile(), "Nurse Leela", HospitalRole.NURSE, null);
 
-		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Suresh Kumar", "1988-06-15", patient.getMobile());
+		String demoAadhaar = "090000001002";
+		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Suresh Kumar", "1988-06-15", patient.getMobile(), demoAadhaar);
 		Profile profile = profileRepository.findById(profileId).orElseThrow();
 		mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
@@ -904,9 +910,10 @@ class VisitControllerIntegrationTest {
 				.content("""
 					{
 					  "mvId": "%s",
-					  "dob": "1988-06-15"
+					  "dob": "1988-06-15",
+					  "aadhaar": "%s"
 					}
-					""".formatted(profile.getMvId())))
+					""".formatted(profile.getMvId(), demoAadhaar)))
 			.andExpect(status().isOk());
 
 		LocalDate twoDaysAgo = LocalDate.now().minusDays(2);
@@ -1034,7 +1041,8 @@ class VisitControllerIntegrationTest {
 		addStaff(adminJwt, hospitalId, doctor.getMobile(), "Dr. Menon", HospitalRole.DOCTOR);
 		addStaff(adminJwt, hospitalId, nurse.getMobile(), "Nurse Maya", HospitalRole.NURSE);
 
-		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Ananya Iyer", "1994-03-20", owner.getMobile());
+		String demoAadhaar = "090000001003";
+		UUID profileId = createHospitalPatient(adminJwt, hospitalId, "Ananya Iyer", "1994-03-20", owner.getMobile(), demoAadhaar);
 		Profile profile = profileRepository.findById(profileId).orElseThrow();
 		mockMvc.perform(post("/api/profiles/claim")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
@@ -1042,9 +1050,10 @@ class VisitControllerIntegrationTest {
 				.content("""
 					{
 					  "mvId": "%s",
-					  "dob": "1994-03-20"
+					  "dob": "1994-03-20",
+					  "aadhaar": "%s"
 					}
-					""".formatted(profile.getMvId())))
+					""".formatted(profile.getMvId(), demoAadhaar)))
 			.andExpect(status().isOk());
 
 		createVisit(doctorJwt, hospitalId, profileId, LocalDate.now().minusDays(1), "Fever", "Viral fever");
@@ -1176,6 +1185,17 @@ class VisitControllerIntegrationTest {
 		String dob,
 		String contactMobile
 	) throws Exception {
+		return createHospitalPatient(staffJwt, hospitalId, fullName, dob, contactMobile, nextUniqueDemoAadhaar());
+	}
+
+	private UUID createHospitalPatient(
+		String staffJwt,
+		UUID hospitalId,
+		String fullName,
+		String dob,
+		String contactMobile,
+		String aadhaar
+	) throws Exception {
 		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -1184,12 +1204,17 @@ class VisitControllerIntegrationTest {
 					  "fullName": "%s",
 					  "dob": "%s",
 					  "gender": "FEMALE",
-					  "contactMobile": "%s"
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
 					}
-					""".formatted(fullName, dob, contactMobile)))
+					""".formatted(fullName, dob, contactMobile, aadhaar)))
 			.andExpect(status().isCreated())
 			.andReturn();
 		return UUID.fromString(objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText());
+	}
+
+	private String nextUniqueDemoAadhaar() {
+		return String.format("09000000%04d", nextDemoAadhaarSuffix++);
 	}
 
 	private UUID registerHospital(String jwt, String name, String regNumber) throws Exception {

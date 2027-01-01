@@ -367,11 +367,26 @@ describe('Hospital and admin screens', () => {
 
     fireEvent.click(await screen.findByRole('tab', { name: 'Add patient' }));
 
+    const aadhaarInput = screen.getByLabelText(/demo aadhaar \(not verified\)/i);
+    expect(aadhaarInput).toHaveAttribute('placeholder', '12 digits starting with 0');
+    expect(aadhaarInput.getAttribute('placeholder')).not.toMatch(/optional/i);
+
     fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Priya Nair' } });
     fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '1992-03-14' } });
     fireEvent.change(screen.getByLabelText(/gender/i), { target: { value: 'FEMALE' } });
     fireEvent.change(screen.getByLabelText(/^mobile$/i), { target: { value: '9876543210' } });
-    fireEvent.change(screen.getByLabelText(/demo aadhaar \(not verified\)/i), {
+    fireEvent.click(screen.getByRole('button', { name: /add patient/i }));
+
+    expect(await screen.findByText('Demo Aadhaar is required.')).toBeInTheDocument();
+    expect(postPayloads).toHaveLength(0);
+
+    fireEvent.change(aadhaarInput, { target: { value: '   ' } });
+    fireEvent.click(screen.getByRole('button', { name: /add patient/i }));
+
+    expect(await screen.findByText('Demo Aadhaar is required.')).toBeInTheDocument();
+    expect(postPayloads).toHaveLength(0);
+
+    fireEvent.change(aadhaarInput, {
       target: { value: '123456789012' },
     });
     fireEvent.click(screen.getByRole('button', { name: /add patient/i }));

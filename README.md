@@ -28,7 +28,7 @@ MediVault is a consent-based family health-records prototype for India, built wi
 
 1. **Register a hospital:** Open the web app, sign in with any 10-digit mobile number using the demo OTP shown on screen, click **Register your hospital** on the Profiles page, and submit the form.
 2. **Approve the hospital:** Sign in as the super admin (the super admin mobile number is set privately on the server), open `/admin/hospitals`, and approve the hospital.
-3. **Add a patient as front desk:** Sign back in as the hospital admin, open the approved hospital, and optionally add a `FRONT_DESK` staff member on the **Staff** tab (or create the patient as `HOSPITAL_ADMIN`). Open the **Add patient** tab, enter fictional patient details (and an optional 12-digit demo Aadhaar starting with `0`), and copy the generated `MV-ID`.
+3. **Add a patient as front desk:** Sign back in as the hospital admin, open the approved hospital, and optionally add a `FRONT_DESK` staff member on the **Staff** tab (or create the patient as `HOSPITAL_ADMIN`). Open the **Add patient** tab, enter fictional patient details including a mandatory 12-digit demo Aadhaar starting with `0`, and copy the generated `MV-ID`.
 4. **Claim the profile as the patient:** Log out, sign in with the patient's mobile number, open **Claim profile** (`/claim`), and enter the `MV-ID`, date of birth, and demo Aadhaar (if recorded).
 
 ## Visits and Prescriptions
@@ -85,7 +85,7 @@ Anyone without access (wrong role, inactive staff or hospital, unlinked patient,
 
 ## Testing and CI
 
-- **Automated tests:** 92 backend tests (JUnit 5 + Testcontainers) and 78 frontend tests (Vitest + React Testing Library).
+- **Automated tests:** 95 backend tests (JUnit 5 + Testcontainers) and 80 frontend tests (Vitest + React Testing Library).
 - **CI (`.github/workflows/ci.yml`):** Runs on pushes to `main` and on pull requests with two jobs:
   - `build`: builds and verifies the backend using `./mvnw -B verify` (Java 21).
   - `frontend`: runs `npm ci`, `npm test`, and `npm run build` in `frontend/` (Node 24).
@@ -125,6 +125,7 @@ npm run dev
 - Dummy data only
 - Demo OTP shown on screen instead of real SMS delivery
 - No real Aadhaar or UIDAI verification (demo Aadhaar numbers start with `0`)
+- Demo Aadhaar is required at the hospital desk, so a patient without Aadhaar (for example, a child) cannot be registered at the desk
 - Hospital registration numbers are not verified
 - Doctor specializations are self-declared and unverified
 - Doctor specialization cannot be edited for an existing staff member; they must be removed and added again, and old visits keep the old value

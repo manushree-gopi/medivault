@@ -13,12 +13,12 @@ export function getTodayIsoDate() {
 }
 
 /**
- * Validates an optional demo Aadhaar string (12 digits starting with 0).
+ * Validates a demo Aadhaar string (12 digits starting with 0).
  */
-export function validateDemoAadhaar(value) {
+export function validateDemoAadhaar(value, { required = false } = {}) {
   const trimmed = typeof value === 'string' ? value.trim() : '';
   if (!trimmed) {
-    return '';
+    return required ? 'Demo Aadhaar is required.' : '';
   }
   if (!DEMO_AADHAAR_REGEX.test(trimmed)) {
     return 'Demo Aadhaar must be exactly 12 digits and start with 0.';
