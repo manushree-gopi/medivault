@@ -1031,6 +1031,50 @@ class HospitalPatientControllerIntegrationTest {
 			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 8905"));
 	}
 
+	@Test
+	void deskRegistrationCreatesConfirmedLinkWithNullHospitalPatientIdAndDeskName() throws Exception {
+		Account admin = createAccount("9876543210");
+		Account frontDesk = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Sunrise Hospital", "REG-V10-DESK");
+		addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+
+		String frontDeskProfileId = createHospitalPatient(
+			frontDeskJwt,
+			hospitalId,
+			"Asha Rao",
+			"1985-08-20",
+			"9123456789",
+			"012345678911"
+		);
+		assertConfirmedDeskLinkWithNullSecondaryFields(UUID.fromString(frontDeskProfileId));
+
+		String adminProfileId = createHospitalPatient(
+			adminJwt,
+			hospitalId,
+			"Rohan Iyer",
+			"1992-03-10",
+			"9123456780",
+			"012345678912"
+		);
+		assertConfirmedDeskLinkWithNullSecondaryFields(UUID.fromString(adminProfileId));
+	}
+
+	private void assertConfirmedDeskLinkWithNullSecondaryFields(UUID profileId) {
+		List<HospitalPatientLink> links = hospitalPatientLinkRepository.findByProfile_Id(profileId);
+		assertThat(links).hasSize(1);
+		HospitalPatientLink link = links.get(0);
+		assertThat(link.getStatus()).isEqualTo(HospitalPatientLinkStatus.ACTIVE);
+		assertThat(link.getConfirmedAt()).isNotNull();
+		assertThat(link.getHospitalPatientId()).isNull();
+		assertThat(link.getDeskName()).isNull();
+	}
+
 	private void assertListResponseContainsOnlySafeFields(String responseBody, String... forbiddenFragments) throws Exception {
 		JsonNode root = objectMapper.readTree(responseBody);
 		for (JsonNode item : root.get("content")) {
