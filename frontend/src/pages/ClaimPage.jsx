@@ -203,7 +203,7 @@ export function ClaimPage() {
             type="text"
             inputMode="numeric"
             maxLength={12}
-            placeholder="Optional, 12 digits starting with 0"
+            placeholder="Needed if the hospital recorded it"
             value={values.aadhaar}
             onChange={(event) => updateField('aadhaar', event.target.value)}
             className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-teal-600 focus:outline-none"
