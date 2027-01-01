@@ -50,6 +50,15 @@ public class HospitalPatientLink {
 	@Column(name = "unlinked_at")
 	private Instant unlinkedAt;
 
+	@Column(name = "hospital_patient_id", length = 64)
+	private String hospitalPatientId;
+
+	@Column(name = "desk_name", length = 255)
+	private String deskName;
+
+	@Column(name = "confirmed_at")
+	private Instant confirmedAt;
+
 	public HospitalPatientLink() {
 	}
 
@@ -117,6 +126,30 @@ public class HospitalPatientLink {
 
 	public void setUnlinkedAt(Instant unlinkedAt) {
 		this.unlinkedAt = unlinkedAt;
+	}
+
+	public String getHospitalPatientId() {
+		return hospitalPatientId;
+	}
+
+	public void setHospitalPatientId(String hospitalPatientId) {
+		this.hospitalPatientId = hospitalPatientId;
+	}
+
+	public String getDeskName() {
+		return deskName;
+	}
+
+	public void setDeskName(String deskName) {
+		this.deskName = deskName;
+	}
+
+	public Instant getConfirmedAt() {
+		return confirmedAt;
+	}
+
+	public void setConfirmedAt(Instant confirmedAt) {
+		this.confirmedAt = confirmedAt;
 	}
 
 }

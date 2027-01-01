@@ -9,6 +9,7 @@ import com.medivault.backend.profile.Gender;
 import com.medivault.backend.profile.Profile;
 import com.medivault.backend.profile.ProfileRepository;
 import com.medivault.backend.profile.ProfileStatus;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,9 +25,11 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.utility.DockerImageName;
 
+import javax.sql.DataSource;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
 
@@ -58,6 +61,9 @@ class HospitalPatientLinksAndAuditSchemaTest {
 
 	@Autowired
 	private JdbcTemplate jdbcTemplate;
+
+	@Autowired
+	private DataSource dataSource;
 
 	@Autowired
 	private AccountRepository accountRepository;
@@ -256,6 +262,299 @@ class HospitalPatientLinksAndAuditSchemaTest {
 		assertThat(persisted.getHospitalId()).isEqualTo(hospitalId);
 		assertThat(persisted.getProfileId()).isEqualTo(profileId);
 		assertThat(auditLogRepository.count()).isEqualTo(2);
+	}
+
+	@Test
+	void migrationV10BackfillsConfirmedAtFromLinkedAtWithoutDatabaseDefault() {
+		Integer v10Applied = jdbcTemplate.queryForObject(
+			"SELECT COUNT(*) FROM flyway_schema_history WHERE version = '10' AND success = true",
+			Integer.class
+		);
+		assertThat(v10Applied).isEqualTo(1);
+
+		Map<String, Object> hospitalPatientIdCol = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, character_maximum_length, column_default
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'hospital_patient_links'
+				  AND column_name = 'hospital_patient_id'
+				"""
+		);
+		assertThat(hospitalPatientIdCol.get("is_nullable")).isEqualTo("YES");
+		assertThat(((Number) hospitalPatientIdCol.get("character_maximum_length")).intValue()).isEqualTo(64);
+		assertThat(hospitalPatientIdCol.get("column_default")).isNull();
+
+		Map<String, Object> deskNameCol = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, character_maximum_length, column_default
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'hospital_patient_links'
+				  AND column_name = 'desk_name'
+				"""
+		);
+		assertThat(deskNameCol.get("is_nullable")).isEqualTo("YES");
+		assertThat(((Number) deskNameCol.get("character_maximum_length")).intValue()).isEqualTo(255);
+		assertThat(deskNameCol.get("column_default")).isNull();
+
+		Map<String, Object> confirmedAtCol = jdbcTemplate.queryForMap(
+			"""
+				SELECT is_nullable, column_default
+				FROM information_schema.columns
+				WHERE table_schema = 'public'
+				  AND table_name = 'hospital_patient_links'
+				  AND column_name = 'confirmed_at'
+				"""
+		);
+		assertThat(confirmedAtCol.get("is_nullable")).isEqualTo("YES");
+		assertThat(confirmedAtCol.get("column_default")).isNull();
+
+		Integer uniqueIndexCount = jdbcTemplate.queryForObject(
+			"""
+				SELECT COUNT(*)
+				FROM pg_indexes
+				WHERE schemaname = 'public'
+				  AND tablename = 'hospital_patient_links'
+				  AND indexname = 'uq_hospital_patient_links_hospital_patient_id'
+				""",
+			Integer.class
+		);
+		assertThat(uniqueIndexCount).isEqualTo(1);
+
+		jdbcTemplate.execute("DROP SCHEMA IF EXISTS v10_backfill_test CASCADE");
+		jdbcTemplate.execute("CREATE SCHEMA v10_backfill_test");
+		try {
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v10_backfill_test")
+				.locations("classpath:db/migration")
+				.target("9")
+				.load()
+				.migrate();
+
+			UUID accountId = jdbcTemplate.queryForObject(
+				"INSERT INTO v10_backfill_test.accounts (mobile) VALUES ('9111111101') RETURNING id",
+				UUID.class
+			);
+			UUID hospitalId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.hospitals (name, registration_number, city, status, created_by_account_id)
+					VALUES ('Pre V10 Hospital', 'REG-V10-01', 'Bengaluru', 'ACTIVE', ?)
+					RETURNING id
+					""",
+				UUID.class,
+				accountId
+			);
+			UUID staffId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.hospital_staff (hospital_id, account_id, full_name, role)
+					VALUES (?, ?, 'Desk Staff', 'FRONT_DESK')
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId,
+				accountId
+			);
+			UUID profileOneId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.profiles (mv_id, full_name, dob, gender, contact_mobile, status, created_by_hospital_id)
+					VALUES ('MV-V10OLD1', 'Old Active Patient', DATE '1990-01-01', 'FEMALE', '9111111102', 'UNCLAIMED', ?)
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId
+			);
+			UUID profileTwoId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.profiles (mv_id, full_name, dob, gender, contact_mobile, status, created_by_hospital_id)
+					VALUES ('MV-V10OLD2', 'Old Unlinked Patient', DATE '1991-02-02', 'MALE', '9111111103', 'UNCLAIMED', ?)
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId
+			);
+
+			UUID activeLinkId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.hospital_patient_links (hospital_id, profile_id, status, linked_by_staff_id, linked_at)
+					VALUES (?, ?, 'ACTIVE', ?, TIMESTAMPTZ '2026-01-15T10:30:00Z')
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId,
+				profileOneId,
+				staffId
+			);
+			UUID unlinkedLinkId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.hospital_patient_links (hospital_id, profile_id, status, linked_by_staff_id, linked_at, unlinked_at)
+					VALUES (?, ?, 'UNLINKED', ?, TIMESTAMPTZ '2026-02-20T14:45:00Z', TIMESTAMPTZ '2026-03-01T09:00:00Z')
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId,
+				profileTwoId,
+				staffId
+			);
+
+			Flyway.configure()
+				.dataSource(dataSource)
+				.schemas("v10_backfill_test")
+				.locations("classpath:db/migration")
+				.load()
+				.migrate();
+
+			for (UUID oldLinkId : List.of(activeLinkId, unlinkedLinkId)) {
+				Map<String, Object> row = jdbcTemplate.queryForMap(
+					"""
+						SELECT confirmed_at, linked_at, hospital_patient_id, desk_name
+						FROM v10_backfill_test.hospital_patient_links
+						WHERE id = ?
+						""",
+					oldLinkId
+				);
+				assertThat(row.get("confirmed_at")).isNotNull();
+				assertThat(row.get("confirmed_at")).isEqualTo(row.get("linked_at"));
+				assertThat(row.get("hospital_patient_id")).isNull();
+				assertThat(row.get("desk_name")).isNull();
+			}
+
+			// New inserts without confirmed_at keep confirmed_at null (independent of status = 'ACTIVE').
+			UUID newPostV10LinkId = jdbcTemplate.queryForObject(
+				"""
+					INSERT INTO v10_backfill_test.hospital_patient_links (hospital_id, profile_id, status, linked_by_staff_id)
+					VALUES (?, ?, 'ACTIVE', ?)
+					RETURNING id
+					""",
+				UUID.class,
+				hospitalId,
+				profileTwoId,
+				staffId
+			);
+			Map<String, Object> newRow = jdbcTemplate.queryForMap(
+				"SELECT status, confirmed_at FROM v10_backfill_test.hospital_patient_links WHERE id = ?",
+				newPostV10LinkId
+			);
+			assertThat(newRow.get("status")).isEqualTo("ACTIVE");
+			assertThat(newRow.get("confirmed_at")).isNull();
+		} finally {
+			jdbcTemplate.execute("DROP SCHEMA IF EXISTS v10_backfill_test CASCADE");
+		}
+	}
+
+	@Test
+	void enforcesUniqueNonNullHospitalPatientIdWhileAllowingMultipleNulls() {
+		Account account = createAndSaveAccount("9876543210");
+		Hospital hospitalA = createAndSaveHospital("Hospital A", "REG-V10-A", account);
+		Hospital hospitalB = createAndSaveHospital("Hospital B", "REG-V10-B", account);
+		HospitalStaff staffA = createAndSaveFrontDesk(hospitalA, account, "Desk A");
+		HospitalStaff staffB = createAndSaveFrontDesk(hospitalB, account, "Desk B");
+
+		Profile profileOne = createAndSaveProfile("MV-HPID01", "Patient One", "9000000001", hospitalA.getId());
+		Profile profileTwo = createAndSaveProfile("MV-HPID02", "Patient Two", "9000000002", hospitalA.getId());
+		Profile profileThree = createAndSaveProfile("MV-HPID03", "Patient Three", "9000000003", hospitalA.getId());
+		Profile profileFour = createAndSaveProfile("MV-HPID04", "Patient Four", "9000000004", hospitalA.getId());
+
+		// Multiple links with null hospital_patient_id succeed.
+		HospitalPatientLink nullOne = createAndSaveLink(hospitalA, profileOne, staffA, HospitalPatientLinkStatus.ACTIVE, null, null, null);
+		HospitalPatientLink nullTwo = createAndSaveLink(hospitalA, profileTwo, staffA, HospitalPatientLinkStatus.ACTIVE, null, null, null);
+		HospitalPatientLink nullThree = createAndSaveLink(hospitalB, profileOne, staffB, HospitalPatientLinkStatus.ACTIVE, null, null, null);
+		assertThat(nullOne.getId()).isNotNull();
+		assertThat(nullTwo.getId()).isNotNull();
+		assertThat(nullThree.getId()).isNotNull();
+
+		// Non-null hospital_patient_id and 255-char desk_name persist cleanly.
+		String maxDeskName = "D".repeat(255);
+		HospitalPatientLink assigned = createAndSaveLink(
+			hospitalB,
+			profileTwo,
+			staffB,
+			HospitalPatientLinkStatus.ACTIVE,
+			"HP-7QK4M2XD",
+			maxDeskName,
+			null
+		);
+		HospitalPatientLink loaded = hospitalPatientLinkRepository.findById(assigned.getId()).orElseThrow();
+		assertThat(loaded.getHospitalPatientId()).isEqualTo("HP-7QK4M2XD");
+		assertThat(loaded.getDeskName()).isEqualTo(maxDeskName);
+		assertThat(loaded.getConfirmedAt()).isNull();
+
+		// Duplicate non-null hospital_patient_id fails across hospitals and statuses.
+		HospitalPatientLink duplicateActive = new HospitalPatientLink();
+		duplicateActive.setHospital(hospitalA);
+		duplicateActive.setProfile(profileThree);
+		duplicateActive.setLinkedByStaff(staffA);
+		duplicateActive.setHospitalPatientId("HP-7QK4M2XD");
+		assertThatThrownBy(() -> hospitalPatientLinkRepository.saveAndFlush(duplicateActive))
+			.isInstanceOf(DataIntegrityViolationException.class);
+
+		HospitalPatientLink duplicateUnlinked = new HospitalPatientLink();
+		duplicateUnlinked.setHospital(hospitalA);
+		duplicateUnlinked.setProfile(profileFour);
+		duplicateUnlinked.setStatus(HospitalPatientLinkStatus.UNLINKED);
+		duplicateUnlinked.setUnlinkedAt(Instant.now());
+		duplicateUnlinked.setLinkedByStaff(staffA);
+		duplicateUnlinked.setHospitalPatientId("HP-7QK4M2XD");
+		assertThatThrownBy(() -> hospitalPatientLinkRepository.saveAndFlush(duplicateUnlinked))
+			.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
+	private Account createAndSaveAccount(String mobile) {
+		Account account = new Account();
+		account.setMobile(mobile);
+		return accountRepository.saveAndFlush(account);
+	}
+
+	private Hospital createAndSaveHospital(String name, String regNumber, Account createdBy) {
+		Hospital hospital = new Hospital();
+		hospital.setName(name);
+		hospital.setRegistrationNumber(regNumber);
+		hospital.setCity("Bengaluru");
+		hospital.setStatus(HospitalStatus.ACTIVE);
+		hospital.setCreatedByAccount(createdBy);
+		return hospitalRepository.saveAndFlush(hospital);
+	}
+
+	private HospitalStaff createAndSaveFrontDesk(Hospital hospital, Account account, String fullName) {
+		HospitalStaff staff = new HospitalStaff();
+		staff.setHospital(hospital);
+		staff.setAccount(account);
+		staff.setFullName(fullName);
+		staff.setRole(HospitalRole.FRONT_DESK);
+		return hospitalStaffRepository.saveAndFlush(staff);
+	}
+
+	private Profile createAndSaveProfile(String mvId, String fullName, String mobile, UUID createdByHospitalId) {
+		Profile profile = new Profile();
+		profile.setMvId(mvId);
+		profile.setFullName(fullName);
+		profile.setDob(LocalDate.of(1990, 1, 1));
+		profile.setGender(Gender.FEMALE);
+		profile.setContactMobile(mobile);
+		profile.setStatus(ProfileStatus.UNCLAIMED);
+		profile.setCreatedByHospitalId(createdByHospitalId);
+		return profileRepository.saveAndFlush(profile);
+	}
+
+	private HospitalPatientLink createAndSaveLink(
+		Hospital hospital,
+		Profile profile,
+		HospitalStaff staff,
+		HospitalPatientLinkStatus status,
+		String hospitalPatientId,
+		String deskName,
+		Instant confirmedAt
+	) {
+		HospitalPatientLink link = new HospitalPatientLink();
+		link.setHospital(hospital);
+		link.setProfile(profile);
+		link.setStatus(status);
+		link.setLinkedByStaff(staff);
+		link.setHospitalPatientId(hospitalPatientId);
+		link.setDeskName(deskName);
+		link.setConfirmedAt(confirmedAt);
+		return hospitalPatientLinkRepository.saveAndFlush(link);
 	}
 
 }

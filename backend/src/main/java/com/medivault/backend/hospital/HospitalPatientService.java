@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Set;
@@ -155,11 +156,14 @@ public class HospitalPatientService {
 
 		Profile savedProfile = profileRepository.saveAndFlush(profile);
 
+		Instant now = Instant.now();
 		HospitalPatientLink link = new HospitalPatientLink();
 		link.setHospital(hospital);
 		link.setProfile(savedProfile);
 		link.setStatus(HospitalPatientLinkStatus.ACTIVE);
 		link.setLinkedByStaff(caller.staff());
+		link.setLinkedAt(now);
+		link.setConfirmedAt(now);
 		hospitalPatientLinkRepository.saveAndFlush(link);
 
 		auditService.log(
