@@ -28,7 +28,8 @@ public record CreateHospitalPatientRequest(
 	@Pattern(regexp = "^[0-9]{10}$", message = "Contact mobile must be exactly 10 digits")
 	String contactMobile,
 
-	@Pattern(regexp = "^[0-9]{12}$", message = "Aadhaar must be exactly 12 digits")
+	@NotBlank(message = "Demo Aadhaar is required")
+	@Pattern(regexp = "^(\\s*|[0-9]{12})$", message = "Aadhaar must be exactly 12 digits")
 	String aadhaar
 ) {
 

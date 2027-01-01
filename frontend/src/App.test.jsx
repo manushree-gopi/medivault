@@ -1,6 +1,6 @@
 import { StrictMode, useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AuthProvider } from './context/AuthContext.jsx';
@@ -274,6 +274,139 @@ describe('MediVault routing and protected pages', () => {
         'Use a demo Aadhaar number that starts with 0',
       );
     });
+  });
+
+  it('submits NewProfilePage without Aadhaar when left empty', async () => {
+    setTokens('access-1', 'refresh-1');
+    const postPayloads = [];
+    let profilesGetCount = 0;
+    const createdProfile = {
+      id: 'prof-child',
+      mvId: 'MV-CHLD0001',
+      fullName: 'Aarav Child',
+      dob: '2022-06-15',
+      gender: 'MALE',
+      relation: 'Child',
+      status: 'ACTIVE',
+      role: 'OWNER',
+      aadhaarMasked: null,
+    };
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles' && (!init || !init.method || init.method === 'GET')) {
+        profilesGetCount += 1;
+        return Promise.resolve(jsonResponse(200, postPayloads.length > 0 ? [createdProfile] : []));
+      }
+      if (url === '/api/profiles' && init?.method === 'POST') {
+        postPayloads.push(JSON.parse(init.body));
+        return Promise.resolve(jsonResponse(201, createdProfile));
+      }
+      if (url === '/api/profiles/claimable' || url === '/api/access/invites' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-child/access') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-child/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/profiles/new');
+
+    await waitFor(() => {
+      expect(profilesGetCount).toBe(1);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    fireEvent.change(screen.getByLabelText(/full name/i), { target: { value: 'Aarav Child' } });
+    fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '2022-06-15' } });
+    fireEvent.change(screen.getByLabelText(/gender/i), { target: { value: 'MALE' } });
+    fireEvent.change(screen.getByLabelText(/relation/i), { target: { value: 'Child' } });
+    fireEvent.click(screen.getByRole('button', { name: /create profile/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    });
+
+    expect(postPayloads).toEqual([
+      {
+        fullName: 'Aarav Child',
+        dob: '2022-06-15',
+        gender: 'MALE',
+        relation: 'Child',
+        contactMobile: null,
+        aadhaar: null,
+      },
+    ]);
+    expect(await screen.findByRole('article', { name: 'Aarav Child' })).toBeInTheDocument();
+  });
+
+  it('submits ClaimPage without Aadhaar when left empty', async () => {
+    setTokens('access-1', 'refresh-1');
+    const claimPayloads = [];
+    const claimedProfile = {
+      id: 'prof-legacy',
+      mvId: 'MV-LEG00001',
+      fullName: 'Meena Devi',
+      dob: '1990-04-15',
+      gender: 'FEMALE',
+      relation: null,
+      status: 'ACTIVE',
+      role: 'OWNER',
+      aadhaarMasked: null,
+    };
+
+    const fetchMock = vi.fn((url, init) => {
+      if (url === '/api/profiles') {
+        return Promise.resolve(jsonResponse(200, claimPayloads.length > 0 ? [claimedProfile] : []));
+      }
+      if (url === '/api/profiles/claimable') {
+        return Promise.resolve(
+          jsonResponse(200, claimPayloads.length > 0 ? [] : [{ maskedName: 'M*********' }]),
+        );
+      }
+      if (url === '/api/profiles/claim' && init?.method === 'POST') {
+        claimPayloads.push(JSON.parse(init.body));
+        return Promise.resolve(jsonResponse(200, claimedProfile));
+      }
+      if (url === '/api/access/invites' || url === '/api/hospitals/mine') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-legacy/access') {
+        return Promise.resolve(jsonResponse(200, []));
+      }
+      if (url === '/api/profiles/prof-legacy/visits?page=0&size=10') {
+        return Promise.resolve(
+          jsonResponse(200, { content: [], page: 0, size: 10, totalElements: 0, totalPages: 0 }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`));
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    renderAtRoute('/claim');
+
+    expect(await screen.findByText('M\u2022\u2022\u2022\u2022\u2022')).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/mv-id/i), { target: { value: 'MV-LEG00001' } });
+    fireEvent.change(screen.getByLabelText(/date of birth/i), { target: { value: '1990-04-15' } });
+    fireEvent.click(screen.getByRole('button', { name: /claim profile/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /my profiles/i })).toBeInTheDocument();
+    });
+
+    expect(claimPayloads).toEqual([{ mvId: 'MV-LEG00001', dob: '1990-04-15' }]);
+    expect(Object.hasOwn(claimPayloads[0], 'aadhaar')).toBe(false);
+    expect(
+      screen.getByText('Welcome, Meena! Your profile is now linked to your account.'),
+    ).toBeInTheDocument();
   });
 
   it('uppercases MV-ID, validates demo Aadhaar, sends right claim body, and shows generic error on 404', async () => {

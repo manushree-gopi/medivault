@@ -30,7 +30,7 @@ On Windows PowerShell, use `.\mvnw.cmd`, run the app with `-Duser.timezone=Asia/
 ## 9. Claim rules
 A patient claims a hospital-created profile in the app using its MV-ID plus the details the hospital recorded: mobile (matching the login mobile), date of birth, and demo Aadhaar, skipping any detail not recorded. Wrong attempts are capped at 5, and every failure returns the same 404.
 
-*Replaced in part by Decisions 17 and 18 (approved 2026-12-31, NOT built):* Decision 17 replaces claiming subsequent hospital records via `MV-ID` (only the first record is claimed with `MV-ID`; later hospitals link once via Hospital Patient ID). Decision 18 replaces "skipping any detail not recorded" for demo Aadhaar at front-desk registration, where demo Aadhaar becomes mandatory.
+*Replaced in part by Decision 17 (approved 2026-12-31, NOT built) and Decision 18 (approved 2026-12-31; mandatory Aadhaar at desk built):* Decision 17 replaces claiming subsequent hospital records via `MV-ID` (only the first record is claimed with `MV-ID`; later hospitals link once via Hospital Patient ID). Decision 18 makes demo Aadhaar mandatory at front-desk registration (existing profiles created earlier without Aadhaar still skip it on claim).
 
 ## 10. Hospital flow
 Hospitals create `UNCLAIMED` profiles first (Module A), patients claim them (Module B), and hospitals then add visits and treatments (Module C). Hospital staff log in with mobile + OTP like everyone else and link to a hospital through a `hospital_staff` table.
@@ -76,9 +76,9 @@ Only `DOCTOR` staff of an active hospital can create visits, while `DOCTOR` and 
 One person has one lifelong `MV-ID`. Each hospital also gives that person its own Hospital Patient ID. The first record is claimed with the `MV-ID` (updating Decisions 1, 9, and 10). For each later hospital the patient enters that Hospital Patient ID once in the app; after that all visits from that hospital, past and future, appear in one timeline (connecting with Decision 16).
 
 ## 18. Mandatory demo Aadhaar and deduplication at front desk
-*Status: approved 2026-12-31, NOT built.*
+*Status: approved 2026-12-31; mandatory demo Aadhaar at the desk is built, linking an existing person is NOT built.*
 
-Demo Aadhaar becomes mandatory at the front desk (replacing the optional-Aadhaar skipping rule in Decision 9 for front-desk registration). If the same Aadhaar already exists, no new person is created (replacing the always-create-new-`UNCLAIMED`-profile assumption in Decisions 1 and 10); the hospital gets a link to the existing person, and the desk is not shown that person's existing data.
+Demo Aadhaar is mandatory at the front desk (replacing the optional-Aadhaar skipping rule in Decision 9 for front-desk registration; built). If the same Aadhaar already exists, no new person is created (replacing the always-create-new-`UNCLAIMED`-profile assumption in Decisions 1 and 10); the hospital gets a link to the existing person, and the desk is not shown that person's existing data (NOT built; duplicate Aadhaar currently returns 409).
 
 ## 19. Front-desk demo OTP verification
 *Status: approved 2026-12-31, NOT built.*

@@ -124,6 +124,8 @@ class HospitalPatientControllerIntegrationTest {
 	@Autowired
 	private JwtEncoder jwtEncoder;
 
+	private int nextDemoAadhaarSuffix = 1;
+
 	@AfterAll
 	static void restoreTimeZone() {
 		TimeZone.setDefault(ORIGINAL_TIME_ZONE);
@@ -142,6 +144,7 @@ class HospitalPatientControllerIntegrationTest {
 
 	@BeforeEach
 	void cleanTables() {
+		nextDemoAadhaarSuffix = 1;
 		jdbcTemplate.execute(
 			"TRUNCATE TABLE prescription_items, visits, refresh_tokens, otp_requests, profile_access, hospital_patient_links, audit_logs, profiles, hospital_staff, hospitals, accounts"
 		);
@@ -158,7 +161,8 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "Asha Rao",
 					  "dob": "1985-08-20",
 					  "gender": "FEMALE",
-					  "contactMobile": "9876543210"
+					  "contactMobile": "9876543210",
+					  "aadhaar": "012345678901"
 					}
 					"""))
 			.andExpect(status().isUnauthorized());
@@ -251,7 +255,8 @@ class HospitalPatientControllerIntegrationTest {
 			}
 		}
 
-		// HOSPITAL_ADMIN can also create without optional Aadhaar.
+		// HOSPITAL_ADMIN can also create with a valid demo Aadhaar.
+		String adminCreatedAadhaar = "012345678902";
 		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -260,14 +265,17 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "Rohan Iyer",
 					  "dob": "1992-03-10",
 					  "gender": "MALE",
-					  "contactMobile": "9123456780"
+					  "contactMobile": "9123456780",
+					  "aadhaar": "%s"
 					}
-					"""))
+					""".formatted(adminCreatedAadhaar)))
 			.andExpect(status().isCreated())
 			.andExpect(jsonPath("$.status").value("UNCLAIMED"))
-			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 8902"));
 
-		assertThat(output.getAll()).doesNotContain(demoAadhaar);
+		assertThat(output.getAll())
+			.doesNotContain(demoAadhaar)
+			.doesNotContain(adminCreatedAadhaar);
 	}
 
 	@Test
@@ -310,7 +318,8 @@ class HospitalPatientControllerIntegrationTest {
 			  "fullName": "Test Patient",
 			  "dob": "1990-01-01",
 			  "gender": "OTHER",
-			  "contactMobile": "9000000001"
+			  "contactMobile": "9000000001",
+			  "aadhaar": "012345678903"
 			}
 			""";
 
@@ -406,6 +415,8 @@ class HospitalPatientControllerIntegrationTest {
 					""".formatted(shortAadhaar)))
 			.andExpect(status().isBadRequest());
 
+		String validAadhaar = "012345678904";
+
 		// Mobile is required and must be 10 digits.
 		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminJwt)
@@ -414,9 +425,10 @@ class HospitalPatientControllerIntegrationTest {
 					{
 					  "fullName": "Asha Rao",
 					  "dob": "1985-08-20",
-					  "gender": "FEMALE"
+					  "gender": "FEMALE",
+					  "aadhaar": "%s"
 					}
-					"""))
+					""".formatted(validAadhaar)))
 			.andExpect(status().isBadRequest());
 
 		mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
@@ -427,9 +439,10 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "Asha Rao",
 					  "dob": "1985-08-20",
 					  "gender": "FEMALE",
-					  "contactMobile": "12345"
+					  "contactMobile": "12345",
+					  "aadhaar": "%s"
 					}
-					"""))
+					""".formatted(validAadhaar)))
 			.andExpect(status().isBadRequest());
 
 		// Future DOB rejected.
@@ -442,15 +455,17 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "Future Baby",
 					  "dob": "%s",
 					  "gender": "MALE",
-					  "contactMobile": "9876543211"
+					  "contactMobile": "9876543211",
+					  "aadhaar": "%s"
 					}
-					""".formatted(tomorrow)))
+					""".formatted(tomorrow, validAadhaar)))
 			.andExpect(status().isBadRequest());
 
 		assertThat(profileRepository.count()).isZero();
 		assertThat(output.getAll())
 			.doesNotContain(nonZeroAadhaar)
-			.doesNotContain(shortAadhaar);
+			.doesNotContain(shortAadhaar)
+			.doesNotContain(validAadhaar);
 	}
 
 	@Test
@@ -504,7 +519,7 @@ class HospitalPatientControllerIntegrationTest {
 		assertThat(dupAadhaarResult.getResponse().getContentAsString())
 			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, hospitalAId.toString());
 
-		// Duplicate mobile + dob + case-insensitive full name (without Aadhaar) gives 409 with no details.
+		// Duplicate mobile + dob + case-insensitive full name with a DIFFERENT Aadhaar still gives 409 with no details.
 		MvcResult dupNameMobileResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -513,7 +528,8 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "  PRIYA nair ",
 					  "dob": "1991-06-15",
 					  "gender": "FEMALE",
-					  "contactMobile": "9111111111"
+					  "contactMobile": "9111111111",
+					  "aadhaar": "099988887778"
 					}
 					"""))
 			.andExpect(status().isConflict())
@@ -521,9 +537,9 @@ class HospitalPatientControllerIntegrationTest {
 			.andReturn();
 
 		assertThat(dupNameMobileResult.getResponse().getContentAsString())
-			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, hospitalAId.toString());
+			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, "099988887778", hospitalAId.toString());
 
-		// Same mobile + dob but different name is allowed (e.g., family member sharing phone).
+		// Same mobile + dob but different name (with a different Aadhaar) is allowed (e.g., family member sharing phone).
 		mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -532,7 +548,8 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "Twin Sister",
 					  "dob": "1991-06-15",
 					  "gender": "FEMALE",
-					  "contactMobile": "9111111111"
+					  "contactMobile": "9111111111",
+					  "aadhaar": "099988887779"
 					}
 					"""))
 			.andExpect(status().isCreated());
@@ -571,9 +588,9 @@ class HospitalPatientControllerIntegrationTest {
 		addStaff(adminAJwt, hospitalAId, frontDeskA.getMobile(), "Front Desk A", HospitalRole.FRONT_DESK);
 
 		String patientOneId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient One", "1985-08-20", patientAccount.getMobile(), "011122223331");
-		String patientTwoId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Two", "1986-01-01", "9333333332", null);
-		String patientThreeId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Three", "1987-02-02", "9333333333", null);
-		String hospitalBPatientId = createHospitalPatient(adminBJwt, hospitalBId, "Hospital B Patient", "1988-03-03", "9444444444", null);
+		String patientTwoId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Two", "1986-01-01", "9333333332", "011122223332");
+		String patientThreeId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Patient Three", "1987-02-02", "9333333333", "011122223333");
+		String hospitalBPatientId = createHospitalPatient(adminBJwt, hospitalBId, "Hospital B Patient", "1988-03-03", "9444444444", "011122223334");
 
 		// Create an UNLINKED row in Hospital A and ensure it is excluded from listing.
 		Profile unlinkedProfile = new Profile();
@@ -617,7 +634,7 @@ class HospitalPatientControllerIntegrationTest {
 			.andReturn();
 
 		assertThat(page0Result.getResponse().getContentAsString())
-			.doesNotContain("Hospital B Patient", "Unlinked Patient", "9333333333", "011122223331");
+			.doesNotContain("Hospital B Patient", "Unlinked Patient", "9333333333", "011122223331", "011122223332", "011122223333", "011122223334");
 
 		// Hospital A page 1 size 2 -> oldest 1 of 3 active links.
 		mockMvc.perform(get("/api/hospitals/" + hospitalAId + "/patients?page=1&size=2")
@@ -734,10 +751,12 @@ class HospitalPatientControllerIntegrationTest {
 		String firstAadhaar = "012345678901";
 		String secondDob = "1979-11-05";
 		String secondMobile = "9444555666";
+		String secondAadhaar = "012345678902";
+		String otherHospitalAadhaar = "012345678903";
 
 		String firstPatientId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Kavya Menon", firstDob, firstMobile, firstAadhaar);
-		String secondPatientId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Suresh Verma", secondDob, secondMobile, null);
-		createHospitalPatient(adminBJwt, hospitalBId, "Other Hospital Patient", "1990-02-02", "9777888999", null);
+		String secondPatientId = createHospitalPatient(frontDeskAJwt, hospitalAId, "Suresh Verma", secondDob, secondMobile, secondAadhaar);
+		createHospitalPatient(adminBJwt, hospitalBId, "Other Hospital Patient", "1990-02-02", "9777888999", otherHospitalAadhaar);
 
 		Profile firstProfile = profileRepository.findById(UUID.fromString(firstPatientId)).orElseThrow();
 		Profile secondProfile = profileRepository.findById(UUID.fromString(secondPatientId)).orElseThrow();
@@ -786,7 +805,8 @@ class HospitalPatientControllerIntegrationTest {
 			  "fullName": "Blocked Create",
 			  "dob": "1991-01-01",
 			  "gender": "FEMALE",
-			  "contactMobile": "9555666777"
+			  "contactMobile": "9555666777",
+			  "aadhaar": "012345678904"
 			}
 			""";
 		for (String clinicalJwt : new String[]{doctorAJwt, nurseAJwt}) {
@@ -806,9 +826,209 @@ class HospitalPatientControllerIntegrationTest {
 				firstProfile.getMvId(),
 				secondProfile.getMvId(),
 				firstAadhaar,
+				secondAadhaar,
+				otherHospitalAadhaar,
 				firstMobile,
 				secondMobile
 			);
+	}
+
+	@Test
+	void missingNullAndBlankAadhaarReturn400WithoutCreatingProfileLinkOrAuditForFrontDeskAndAdmin() throws Exception {
+		Account admin = createAccount("9876543210");
+		Account frontDesk = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Sunrise Hospital", "REG-REQ-1");
+		addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+
+		long auditCountBefore = auditLogRepository.count();
+		List<String> invalidBodies = List.of(
+			"""
+				{
+				  "fullName": "Asha Rao",
+				  "dob": "1985-08-20",
+				  "gender": "FEMALE",
+				  "contactMobile": "9123456789"
+				}
+				""",
+			"""
+				{
+				  "fullName": "Asha Rao",
+				  "dob": "1985-08-20",
+				  "gender": "FEMALE",
+				  "contactMobile": "9123456789",
+				  "aadhaar": null
+				}
+				""",
+			"""
+				{
+				  "fullName": "Asha Rao",
+				  "dob": "1985-08-20",
+				  "gender": "FEMALE",
+				  "contactMobile": "9123456789",
+				  "aadhaar": ""
+				}
+				""",
+			"""
+				{
+				  "fullName": "Asha Rao",
+				  "dob": "1985-08-20",
+				  "gender": "FEMALE",
+				  "contactMobile": "9123456789",
+				  "aadhaar": "   "
+				}
+				"""
+		);
+
+		for (String staffJwt : new String[]{frontDeskJwt, adminJwt}) {
+			for (String body : invalidBodies) {
+				mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(body))
+					.andExpect(status().isBadRequest())
+					.andExpect(jsonPath("$.error").value("Demo Aadhaar is required"));
+			}
+		}
+
+		assertThat(profileRepository.count()).isZero();
+		assertThat(hospitalPatientLinkRepository.count()).isZero();
+		assertThat(auditLogRepository.count()).isEqualTo(auditCountBefore);
+	}
+
+	@Test
+	void existingProfileWithoutAadhaarAppearsInListAndCanBeClaimedWithoutAadhaar() throws Exception {
+		Account admin = createAccount("9876543210");
+		Account frontDesk = createAccount("9876543211");
+		Account patientAccount = createAccount("9333333344");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String patientJwt = issueAccessToken(patientAccount);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Legacy Hospital", "REG-LEG-1");
+		HospitalStaff frontDeskStaff = addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+		Hospital hospital = hospitalRepository.findById(hospitalId).orElseThrow();
+
+		Profile legacyProfile = new Profile();
+		legacyProfile.setMvId("MV-LEGACY01");
+		legacyProfile.setFullName("Meena Devi");
+		legacyProfile.setDob(LocalDate.of(1990, 4, 15));
+		legacyProfile.setGender(Gender.FEMALE);
+		legacyProfile.setContactMobile(patientAccount.getMobile());
+		legacyProfile.setStatus(ProfileStatus.UNCLAIMED);
+		legacyProfile.setAadhaarLast4(null);
+		legacyProfile.setAadhaarHash(null);
+		legacyProfile.setCreatedByHospitalId(hospitalId);
+		legacyProfile.setClaimAttempts(0);
+		legacyProfile = profileRepository.saveAndFlush(legacyProfile);
+
+		HospitalPatientLink link = new HospitalPatientLink();
+		link.setHospital(hospital);
+		link.setProfile(legacyProfile);
+		link.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		link.setLinkedByStaff(frontDeskStaff);
+		hospitalPatientLinkRepository.saveAndFlush(link);
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].profileId").value(legacyProfile.getId().toString()))
+			.andExpect(jsonPath("$.content[0].mvId").value("MV-LEGACY01"))
+			.andExpect(jsonPath("$.content[0].fullName").value("Meena Devi"))
+			.andExpect(jsonPath("$.content[0].status").value("UNCLAIMED"));
+
+		mockMvc.perform(get("/api/profiles/claimable")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$", hasSize(1)))
+			.andExpect(jsonPath("$[0].maskedName").value("M*********"));
+
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "MV-LEGACY01",
+					  "dob": "1990-04-15"
+					}
+					"""))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(legacyProfile.getId().toString()))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()));
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].status").value("ACTIVE"));
+	}
+
+	@Test
+	void deskCreatedProfileCannotBeClaimedWithoutAadhaarAndCanBeClaimedWithCorrectAadhaar() throws Exception {
+		Account admin = createAccount("9876543210");
+		Account frontDesk = createAccount("9876543211");
+		Account patientAccount = createAccount("9333333355");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminJwt = issueAccessToken(admin);
+		String frontDeskJwt = issueAccessToken(frontDesk);
+		String patientJwt = issueAccessToken(patientAccount);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalId = registerAndApproveHospital(adminJwt, superAdminJwt, "Desk Claim Hospital", "REG-DESK-1");
+		addStaff(adminJwt, hospitalId, frontDesk.getMobile(), "Front Desk Clerk", HospitalRole.FRONT_DESK);
+
+		String demoAadhaar = "012345678905";
+		String profileId = createHospitalPatient(
+			frontDeskJwt,
+			hospitalId,
+			"Lakshmi Nair",
+			"1987-09-25",
+			patientAccount.getMobile(),
+			demoAadhaar
+		);
+		Profile createdProfile = profileRepository.findById(UUID.fromString(profileId)).orElseThrow();
+
+		// Missing Aadhaar on claim returns the same generic 404 as other claim failures.
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1987-09-25"
+					}
+					""".formatted(createdProfile.getMvId())))
+			.andExpect(status().isNotFound())
+			.andExpect(jsonPath("$.error").value("Profile not found"));
+
+		// Claiming with the matching Aadhaar succeeds.
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + patientJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1987-09-25",
+					  "aadhaar": "%s"
+					}
+					""".formatted(createdProfile.getMvId(), demoAadhaar)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(profileId))
+			.andExpect(jsonPath("$.status").value("ACTIVE"))
+			.andExpect(jsonPath("$.role").value("OWNER"))
+			.andExpect(jsonPath("$.aadhaarMasked").value("XXXX XXXX 8905"));
 	}
 
 	private void assertListResponseContainsOnlySafeFields(String responseBody, String... forbiddenFragments) throws Exception {
@@ -832,7 +1052,7 @@ class HospitalPatientControllerIntegrationTest {
 		String contactMobile,
 		String aadhaar
 	) throws Exception {
-		String aadhaarPart = aadhaar != null ? ", \"aadhaar\": \"" + aadhaar + "\"" : "";
+		String effectiveAadhaar = aadhaar != null ? aadhaar : nextUniqueDemoAadhaar();
 		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + staffJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -841,12 +1061,17 @@ class HospitalPatientControllerIntegrationTest {
 					  "fullName": "%s",
 					  "dob": "%s",
 					  "gender": "FEMALE",
-					  "contactMobile": "%s"%s
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
 					}
-					""".formatted(fullName, dob, contactMobile, aadhaarPart)))
+					""".formatted(fullName, dob, contactMobile, effectiveAadhaar)))
 			.andExpect(status().isCreated())
 			.andReturn();
 		return objectMapper.readTree(result.getResponse().getContentAsString()).get("id").asText();
+	}
+
+	private String nextUniqueDemoAadhaar() {
+		return String.format("09000000%04d", nextDemoAadhaarSuffix++);
 	}
 
 	private UUID registerHospital(String jwt, String name, String regNumber) throws Exception {
