@@ -8,31 +8,43 @@ import com.medivault.backend.profile.Profile;
 import com.medivault.backend.profile.ProfileRepository;
 import com.medivault.backend.profile.ProfileService;
 import com.medivault.backend.profile.ProfileStatus;
+import org.hibernate.exception.ConstraintViolationException;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
 /**
- * Service handling hospital-side creation of UNCLAIMED patient profiles and paginated patient listing.
- * Enforces active FRONT_DESK/HOSPITAL_ADMIN access for creation, FRONT_DESK/HOSPITAL_ADMIN/DOCTOR/NURSE
- * access for listing on ACTIVE hospitals, duplicate detection, and audit logging.
+ * Service handling hospital-side registration of new UNCLAIMED patient profiles, linking existing
+ * profiles to additional hospitals with HP-IDs, duplicate handling, and paginated patient listing.
  */
 @Service
 public class HospitalPatientService {
 
 	static final int MAX_PAGE_SIZE = 50;
 	static final String UNCONFIRMED_LINK_STATUS_TEXT = "Not linked yet";
+	static final String CONFIRMED_LINK_STATUS_TEXT = "Linked";
+	static final String ALREADY_REGISTERED_MESSAGE = "Already registered";
+	static final String DETAILS_MISMATCH_MESSAGE = "Details don't match, please check";
 	private static final String HOSPITAL_NOT_FOUND_MESSAGE = "Hospital not found";
-	private static final String DUPLICATE_PROFILE_MESSAGE = "A matching profile already exists";
+	private static final int MAX_ID_COLLISION_RETRIES = 5;
+	private static final int MAX_RACE_RETRIES = 3;
+	private static final String MV_ID_UNIQUE_CONSTRAINT = "uk_profiles_mv_id";
+	private static final String AADHAAR_UNIQUE_CONSTRAINT = "uk_profiles_aadhaar_hash";
+	private static final String HP_ID_UNIQUE_CONSTRAINT = "uq_hospital_patient_links_hospital_patient_id";
+	private static final String ACTIVE_LINK_UNIQUE_INDEX = "uq_hospital_patient_links_active_hospital_profile";
 	private static final Set<HospitalRole> CREATE_ALLOWED_ROLES = EnumSet.of(
 		HospitalRole.FRONT_DESK,
 		HospitalRole.HOSPITAL_ADMIN
@@ -53,8 +65,10 @@ public class HospitalPatientService {
 	private final ProfileRepository profileRepository;
 	private final HospitalPatientLinkRepository hospitalPatientLinkRepository;
 	private final ProfileService profileService;
+	private final HospitalPatientIdGenerator hospitalPatientIdGenerator;
 	private final AadhaarHmacService aadhaarHmacService;
 	private final AuditService auditService;
+	private final TransactionTemplate transactionTemplate;
 
 	public HospitalPatientService(
 		AccountRepository accountRepository,
@@ -62,30 +76,61 @@ public class HospitalPatientService {
 		ProfileRepository profileRepository,
 		HospitalPatientLinkRepository hospitalPatientLinkRepository,
 		ProfileService profileService,
+		HospitalPatientIdGenerator hospitalPatientIdGenerator,
 		AadhaarHmacService aadhaarHmacService,
-		AuditService auditService
+		AuditService auditService,
+		TransactionTemplate transactionTemplate
 	) {
 		this.accountRepository = accountRepository;
 		this.hospitalStaffRepository = hospitalStaffRepository;
 		this.profileRepository = profileRepository;
 		this.hospitalPatientLinkRepository = hospitalPatientLinkRepository;
 		this.profileService = profileService;
+		this.hospitalPatientIdGenerator = hospitalPatientIdGenerator;
 		this.aadhaarHmacService = aadhaarHmacService;
 		this.auditService = auditService;
+		this.transactionTemplate = transactionTemplate;
 	}
 
 	/**
-	 * Creates an UNCLAIMED patient profile, an ACTIVE hospital_patient_links row, and an audit log entry.
+	 * Registers a new UNCLAIMED patient profile, links an existing profile via HP-ID,
+	 * or returns an idempotent "Already registered" summary when an active link already exists.
 	 */
 	public HospitalPatientResponse createPatient(
 		UUID accountId,
 		UUID hospitalId,
 		CreateHospitalPatientRequest request
 	) {
-		return profileService.executeCreateWithMvIdRetry(
-			() -> createPatientInTransaction(accountId, hospitalId, request),
-			DUPLICATE_PROFILE_MESSAGE
-		);
+		int idCollisions = 0;
+		int raceCollisions = 0;
+		while (true) {
+			try {
+				return transactionTemplate.execute(
+					status -> createPatientInTransaction(accountId, hospitalId, request)
+				);
+			} catch (DataIntegrityViolationException ex) {
+				if (isConstraintViolation(ex, MV_ID_UNIQUE_CONSTRAINT)
+					|| isConstraintViolation(ex, HP_ID_UNIQUE_CONSTRAINT)) {
+					idCollisions++;
+					if (idCollisions < MAX_ID_COLLISION_RETRIES) {
+						continue;
+					}
+					throw new ResponseStatusException(
+						HttpStatus.INTERNAL_SERVER_ERROR,
+						HospitalPatientIdGenerator.GENERATION_FAILED_MESSAGE
+					);
+				}
+				if (isConstraintViolation(ex, ACTIVE_LINK_UNIQUE_INDEX)
+					|| isConstraintViolation(ex, AADHAAR_UNIQUE_CONSTRAINT)) {
+					raceCollisions++;
+					if (raceCollisions < MAX_RACE_RETRIES) {
+						continue;
+					}
+					throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+				}
+				throw ex;
+			}
+		}
 	}
 
 	/**
@@ -135,8 +180,10 @@ public class HospitalPatientService {
 		String trimmedName = request.fullName().trim();
 		String aadhaarHash = aadhaarHmacService.hash(request.aadhaar());
 		String aadhaarLast4 = request.aadhaar().substring(8);
-		if (profileRepository.findByAadhaarHash(aadhaarHash).isPresent()) {
-			throw new ResponseStatusException(HttpStatus.CONFLICT, DUPLICATE_PROFILE_MESSAGE);
+
+		Optional<Profile> existingByAadhaar = profileRepository.findByAadhaarHash(aadhaarHash);
+		if (existingByAadhaar.isPresent()) {
+			return handleExistingAadhaarMatch(caller, existingByAadhaar.get(), request, trimmedName);
 		}
 
 		if (profileRepository.existsDuplicateByContactMobileAndDobAndFullNameIgnoreCase(
@@ -144,7 +191,7 @@ public class HospitalPatientService {
 			request.dob(),
 			trimmedName
 		)) {
-			throw new ResponseStatusException(HttpStatus.CONFLICT, DUPLICATE_PROFILE_MESSAGE);
+			throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
 		}
 
 		Hospital hospital = caller.staff().getHospital();
@@ -170,7 +217,7 @@ public class HospitalPatientService {
 		link.setLinkedByStaff(caller.staff());
 		link.setLinkedAt(now);
 		link.setConfirmedAt(now);
-		hospitalPatientLinkRepository.saveAndFlush(link);
+		HospitalPatientLink savedLink = hospitalPatientLinkRepository.saveAndFlush(link);
 
 		auditService.log(
 			caller.account(),
@@ -179,14 +226,95 @@ public class HospitalPatientService {
 			AuditService.HOSPITAL_PROFILE_CREATED
 		);
 
+		return toCreatedProfileResponse(savedProfile, savedLink);
+	}
+
+	private HospitalPatientResponse handleExistingAadhaarMatch(
+		AuthorizedCaller caller,
+		Profile matchedProfile,
+		CreateHospitalPatientRequest request,
+		String trimmedName
+	) {
+		if (!matchedProfile.getDob().equals(request.dob())
+			|| matchedProfile.getGender() != request.gender()) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+		}
+
+		if (profileRepository.existsOtherByContactMobileAndDobAndFullNameIgnoreCase(
+			request.contactMobile(),
+			request.dob(),
+			trimmedName,
+			matchedProfile.getId()
+		)) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+		}
+
+		Hospital hospital = caller.staff().getHospital();
+		Optional<HospitalPatientLink> existingActiveLink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(
+				hospital.getId(),
+				matchedProfile.getId(),
+				HospitalPatientLinkStatus.ACTIVE
+			);
+		if (existingActiveLink.isPresent()) {
+			return toLinkOnlyResponse(existingActiveLink.get(), true);
+		}
+
+		HospitalPatientLink link = new HospitalPatientLink();
+		link.setHospital(hospital);
+		link.setProfile(matchedProfile);
+		link.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		link.setLinkedByStaff(caller.staff());
+		link.setLinkedAt(Instant.now());
+		link.setConfirmedAt(null);
+		link.setDeskName(trimmedName);
+		link.setHospitalPatientId(hospitalPatientIdGenerator.generateUnique());
+		HospitalPatientLink savedLink = hospitalPatientLinkRepository.saveAndFlush(link);
+
+		auditService.log(
+			caller.account(),
+			hospital.getId(),
+			matchedProfile.getId(),
+			AuditService.HOSPITAL_PATIENT_LINKED
+		);
+
+		return toLinkOnlyResponse(savedLink, false);
+	}
+
+	private HospitalPatientResponse toCreatedProfileResponse(Profile profile, HospitalPatientLink link) {
 		return new HospitalPatientResponse(
-			savedProfile.getId(),
-			savedProfile.getMvId(),
-			savedProfile.getFullName(),
-			savedProfile.getDob(),
-			savedProfile.getGender(),
-			savedProfile.getStatus(),
-			aadhaarHmacService.maskLast4(savedProfile.getAadhaarLast4())
+			profile.getId(),
+			profile.getMvId(),
+			profile.getFullName(),
+			profile.getDob(),
+			profile.getGender(),
+			profile.getStatus().name(),
+			aadhaarHmacService.maskLast4(profile.getAadhaarLast4()),
+			link.getDeskName(),
+			link.getHospitalPatientId(),
+			link.getStatus().name(),
+			false,
+			null
+		);
+	}
+
+	private static HospitalPatientResponse toLinkOnlyResponse(HospitalPatientLink link, boolean alreadyRegistered) {
+		String statusText = link.getConfirmedAt() != null
+			? CONFIRMED_LINK_STATUS_TEXT
+			: UNCONFIRMED_LINK_STATUS_TEXT;
+		return new HospitalPatientResponse(
+			null,
+			null,
+			null,
+			null,
+			null,
+			statusText,
+			null,
+			link.getDeskName(),
+			link.getHospitalPatientId(),
+			link.getStatus().name(),
+			alreadyRegistered,
+			alreadyRegistered ? ALREADY_REGISTERED_MESSAGE : null
 		);
 	}
 
@@ -236,6 +364,23 @@ public class HospitalPatientService {
 			link.getDeskName(),
 			link.getHospitalPatientId()
 		);
+	}
+
+	private static boolean isConstraintViolation(Throwable error, String constraintName) {
+		String target = constraintName.toLowerCase(Locale.ROOT);
+		Throwable current = error;
+		while (current != null) {
+			if (current instanceof ConstraintViolationException cve && cve.getConstraintName() != null) {
+				if (cve.getConstraintName().toLowerCase(Locale.ROOT).contains(target)) {
+					return true;
+				}
+			}
+			if (current.getMessage() != null && current.getMessage().toLowerCase(Locale.ROOT).contains(target)) {
+				return true;
+			}
+			current = current.getCause();
+		}
+		return false;
 	}
 
 	private static ResponseStatusException hospitalNotFound() {

@@ -500,6 +500,62 @@ class HospitalPatientLinksAndAuditSchemaTest {
 			.isInstanceOf(DataIntegrityViolationException.class);
 	}
 
+	@Test
+	void unlinkedLinkPermitsNewActiveUnconfirmedLinkWithFreshHpIdEvenAtCreatingHospital() {
+		Account account = createAndSaveAccount("9876543210");
+		Hospital creatingHospital = createAndSaveHospital("Creating Hospital", "REG-UNLINK-SCH", account);
+		HospitalStaff staff = createAndSaveFrontDesk(creatingHospital, account, "Desk A");
+		Profile profile = createAndSaveProfile("MV-RELINK1", "Patient Relink", "9000000009", creatingHospital.getId());
+
+		// First-hospital link starts confirmed with no HP-ID, then is marked UNLINKED.
+		HospitalPatientLink originalLink = createAndSaveLink(
+			creatingHospital,
+			profile,
+			staff,
+			HospitalPatientLinkStatus.ACTIVE,
+			null,
+			null,
+			Instant.now()
+		);
+		originalLink.setStatus(HospitalPatientLinkStatus.UNLINKED);
+		originalLink.setUnlinkedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(originalLink);
+
+		// Re-linking at the same (even creating) hospital creates a new ACTIVE link with a fresh HP-ID and confirmed_at NULL.
+		HospitalPatientLink relink = createAndSaveLink(
+			creatingHospital,
+			profile,
+			staff,
+			HospitalPatientLinkStatus.ACTIVE,
+			"HP-9RELINK2",
+			"Patient Relink Desk",
+			null
+		);
+
+		List<HospitalPatientLink> allLinks = hospitalPatientLinkRepository.findByProfile_Id(profile.getId());
+		assertThat(allLinks).hasSize(2);
+		HospitalPatientLink activeLink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(
+				creatingHospital.getId(),
+				profile.getId(),
+				HospitalPatientLinkStatus.ACTIVE
+			)
+			.orElseThrow();
+		assertThat(activeLink.getId()).isEqualTo(relink.getId());
+		assertThat(activeLink.getConfirmedAt()).isNull();
+		assertThat(activeLink.getHospitalPatientId()).isEqualTo("HP-9RELINK2");
+		assertThat(activeLink.getDeskName()).isEqualTo("Patient Relink Desk");
+
+		// A second ACTIVE link for the same hospital and profile is still blocked by the partial unique index.
+		HospitalPatientLink concurrentDuplicate = new HospitalPatientLink();
+		concurrentDuplicate.setHospital(creatingHospital);
+		concurrentDuplicate.setProfile(profile);
+		concurrentDuplicate.setLinkedByStaff(staff);
+		concurrentDuplicate.setHospitalPatientId("HP-9RELINK3");
+		assertThatThrownBy(() -> hospitalPatientLinkRepository.saveAndFlush(concurrentDuplicate))
+			.isInstanceOf(DataIntegrityViolationException.class);
+	}
+
 	private Account createAndSaveAccount(String mobile) {
 		Account account = new Account();
 		account.setMobile(mobile);

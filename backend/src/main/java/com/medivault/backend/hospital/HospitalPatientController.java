@@ -29,7 +29,7 @@ public class HospitalPatientController {
 	}
 
 	/**
-	 * Registers an UNCLAIMED patient profile on behalf of active FRONT_DESK or HOSPITAL_ADMIN staff.
+	 * Registers a patient profile or links an existing profile on behalf of active FRONT_DESK or HOSPITAL_ADMIN staff.
 	 */
 	@PostMapping
 	public ResponseEntity<HospitalPatientResponse> createPatient(
@@ -42,7 +42,8 @@ public class HospitalPatientController {
 			hospitalId,
 			request
 		);
-		return ResponseEntity.status(HttpStatus.CREATED).body(response);
+		HttpStatus status = response.alreadyRegistered() ? HttpStatus.OK : HttpStatus.CREATED;
+		return ResponseEntity.status(status).body(response);
 	}
 
 	/**

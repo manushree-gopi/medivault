@@ -51,6 +51,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -499,7 +505,7 @@ class HospitalPatientControllerIntegrationTest {
 		String existingMvId = objectMapper.readTree(created.getResponse().getContentAsString()).get("mvId").asText();
 		String existingId = objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asText();
 
-		// Duplicate Aadhaar (even from Hospital B with different name/dob/mobile) gives 409 with no details.
+		// Mismatched details on duplicate Aadhaar gives 409 "Details don't match, please check" with no stored details.
 		MvcResult dupAadhaarResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -513,13 +519,13 @@ class HospitalPatientControllerIntegrationTest {
 					}
 					""".formatted(demoAadhaar)))
 			.andExpect(status().isConflict())
-			.andExpect(jsonPath("$.error").value("A matching profile already exists"))
+			.andExpect(jsonPath("$.error").value("Details don't match, please check"))
 			.andReturn();
 
 		assertThat(dupAadhaarResult.getResponse().getContentAsString())
 			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, hospitalAId.toString());
 
-		// Duplicate mobile + dob + case-insensitive full name with a DIFFERENT Aadhaar still gives 409 with no details.
+		// Duplicate mobile + dob + case-insensitive full name with a DIFFERENT Aadhaar gives the exact same generic 409.
 		MvcResult dupNameMobileResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
 				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
 				.contentType(MediaType.APPLICATION_JSON)
@@ -533,9 +539,11 @@ class HospitalPatientControllerIntegrationTest {
 					}
 					"""))
 			.andExpect(status().isConflict())
-			.andExpect(jsonPath("$.error").value("A matching profile already exists"))
+			.andExpect(jsonPath("$.error").value("Details don't match, please check"))
 			.andReturn();
 
+		assertThat(dupNameMobileResult.getResponse().getContentAsString())
+			.isEqualTo(dupAadhaarResult.getResponse().getContentAsString());
 		assertThat(dupNameMobileResult.getResponse().getContentAsString())
 			.doesNotContain("Priya", "Nair", "9111111111", existingMvId, existingId, demoAadhaar, "099988887778", hospitalAId.toString());
 
@@ -1204,6 +1212,612 @@ class HospitalPatientControllerIntegrationTest {
 				localConfirmedAadhaar,
 				hospitalPatientId
 			);
+	}
+
+	@Test
+	void secondHospitalLinksExistingAadhaarAndPreservesProfileFieldsWithoutLeakingToDeskOrLogs(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account frontDeskB = createAccount("9876543212");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String frontDeskBJwt = issueAccessToken(frontDeskB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-LINK-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-LINK-B");
+		HospitalStaff frontDeskBStaff = addStaff(adminBJwt, hospitalBId, frontDeskB.getMobile(), "Desk B", HospitalRole.FRONT_DESK);
+
+		String sharedAadhaar = "077766665555";
+		String storedName = "Priya Stored";
+		String storedMobile = "9111111111";
+		String profileIdStr = createHospitalPatient(adminAJwt, hospitalAId, storedName, "1991-06-15", storedMobile, sharedAadhaar);
+		UUID profileId = UUID.fromString(profileIdStr);
+		Profile storedBefore = profileRepository.findById(profileId).orElseThrow();
+
+		// Hospital B links the same Aadhaar with matching DOB & gender, different mobile, and different desk name.
+		String deskTypedName = "Priya Desk B";
+		String deskMobile = "9222222222";
+		MvcResult linkResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + frontDeskBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "  %s  ",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(deskTypedName, deskMobile, sharedAadhaar)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.id").value(nullValue()))
+			.andExpect(jsonPath("$.mvId").value(nullValue()))
+			.andExpect(jsonPath("$.fullName").value(nullValue()))
+			.andExpect(jsonPath("$.dob").value(nullValue()))
+			.andExpect(jsonPath("$.gender").value(nullValue()))
+			.andExpect(jsonPath("$.status").value("Not linked yet"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()))
+			.andExpect(jsonPath("$.deskName").value(deskTypedName))
+			.andExpect(jsonPath("$.hospitalPatientId").value(matchesPattern("^HP-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$")))
+			.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+			.andExpect(jsonPath("$.alreadyRegistered").value(false))
+			.andExpect(jsonPath("$.message").value(nullValue()))
+			.andReturn();
+
+		String linkBody = linkResult.getResponse().getContentAsString();
+		String hpId = objectMapper.readTree(linkBody).get("hospitalPatientId").asText();
+		assertThat(linkBody).doesNotContain(
+			storedBefore.getMvId(),
+			storedName,
+			storedMobile,
+			sharedAadhaar,
+			"1991-06-15",
+			"FEMALE",
+			"UNCLAIMED",
+			profileIdStr,
+			"XXXX"
+		);
+
+		// Profile count and stored profile fields are completely unchanged.
+		assertThat(profileRepository.count()).isEqualTo(1L);
+		Profile storedAfter = profileRepository.findById(profileId).orElseThrow();
+		assertThat(storedAfter.getFullName()).isEqualTo(storedName);
+		assertThat(storedAfter.getContactMobile()).isEqualTo(storedMobile);
+		assertThat(storedAfter.getStatus()).isEqualTo(ProfileStatus.UNCLAIMED);
+		assertThat(storedAfter.getCreatedByHospitalId()).isEqualTo(hospitalAId);
+
+		// Hospital B link is ACTIVE, unconfirmed, and carries HP-ID and desk_name.
+		HospitalPatientLink linkB = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(hospitalBId, profileId, HospitalPatientLinkStatus.ACTIVE)
+			.orElseThrow();
+		assertThat(linkB.getConfirmedAt()).isNull();
+		assertThat(linkB.getDeskName()).isEqualTo(deskTypedName);
+		assertThat(linkB.getHospitalPatientId()).isEqualTo(hpId);
+		assertThat(linkB.getLinkedByStaff().getId()).isEqualTo(frontDeskBStaff.getId());
+
+		// Audit log row records HOSPITAL_PATIENT_LINKED with IDs only.
+		List<AuditLog> audits = auditLogRepository.findByProfileIdOrderByCreatedAtAsc(profileId);
+		assertThat(audits).extracting(AuditLog::getAction)
+			.containsExactly(AuditService.HOSPITAL_PROFILE_CREATED, AuditService.HOSPITAL_PATIENT_LINKED);
+		Map<String, Object> linkedAuditRow = jdbcTemplate.queryForMap(
+			"SELECT * FROM audit_logs WHERE id = ?",
+			audits.get(1).getId()
+		);
+		assertThat(linkedAuditRow.get("actor_account_id")).isEqualTo(frontDeskB.getId());
+		assertThat(linkedAuditRow.get("hospital_id")).isEqualTo(hospitalBId);
+		assertThat(linkedAuditRow.get("profile_id")).isEqualTo(profileId);
+		for (Object value : linkedAuditRow.values()) {
+			if (value != null) {
+				assertThat(value.toString()).doesNotContain(
+					storedName, deskTypedName, storedBefore.getMvId(), storedMobile, deskMobile, sharedAadhaar, hpId
+				);
+			}
+		}
+
+		assertThat(output.getAll()).doesNotContain(
+			storedName, deskTypedName, storedBefore.getMvId(), storedMobile, deskMobile, sharedAadhaar, hpId
+		);
+	}
+
+	@Test
+	void mismatchedDobGenderOrConflictingAadhaarReturnByteIdenticalGeneric409WithoutLeakingOrLogging(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-MIS-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-MIS-B");
+
+		String aadhaarOne = "077711112222";
+		String mobileOne = "9111111111";
+		String nameOne = "Priya Nair";
+		String idOne = createHospitalPatient(adminAJwt, hospitalAId, nameOne, "1991-06-15", mobileOne, aadhaarOne);
+		Profile profileOne = profileRepository.findById(UUID.fromString(idOne)).orElseThrow();
+
+		// Create a second profile with same DOB & gender as profileOne but different mobile/name/Aadhaar.
+		String aadhaarTwo = "077711113333";
+		String mobileTwo = "9222222222";
+		String nameTwo = "Kiran Rao";
+		createHospitalPatient(adminAJwt, hospitalAId, nameTwo, "1991-06-15", mobileTwo, aadhaarTwo);
+
+		// Create a legacy profile WITHOUT Aadhaar.
+		Profile noAadhaarProfile = new Profile();
+		noAadhaarProfile.setMvId("MV-NOAAD01");
+		noAadhaarProfile.setFullName("Meena Devi");
+		noAadhaarProfile.setDob(LocalDate.of(1990, 4, 15));
+		noAadhaarProfile.setGender(Gender.FEMALE);
+		noAadhaarProfile.setContactMobile("9333333344");
+		noAadhaarProfile.setStatus(ProfileStatus.UNCLAIMED);
+		noAadhaarProfile.setCreatedByHospitalId(hospitalAId);
+		noAadhaarProfile = profileRepository.saveAndFlush(noAadhaarProfile);
+
+		long profilesBefore = profileRepository.count();
+		long linksBefore = hospitalPatientLinkRepository.count();
+		long auditsBefore = auditLogRepository.count();
+
+		String wrongDobBody = performRejectedRegistration(adminBJwt, hospitalBId, nameOne, "1991-06-16", "FEMALE", mobileOne, aadhaarOne);
+		String wrongGenderBody = performRejectedRegistration(adminBJwt, hospitalBId, nameOne, "1991-06-15", "MALE", mobileOne, aadhaarOne);
+		String diffAadhaarBody = performRejectedRegistration(adminBJwt, hospitalBId, "  PRIYA nair ", "1991-06-15", "FEMALE", mobileOne, "077711114444");
+		String noAadhaarBody = performRejectedRegistration(adminBJwt, hospitalBId, "Meena Devi", "1990-04-15", "FEMALE", "9333333344", "077711115555");
+		String mixedProfileBody = performRejectedRegistration(adminBJwt, hospitalBId, nameTwo, "1991-06-15", "FEMALE", mobileTwo, aadhaarOne);
+
+		assertThat(wrongDobBody).isEqualTo("{\"error\":\"Details don't match, please check\"}");
+		assertThat(wrongGenderBody).isEqualTo(wrongDobBody);
+		assertThat(diffAadhaarBody).isEqualTo(wrongDobBody);
+		assertThat(noAadhaarBody).isEqualTo(wrongDobBody);
+		assertThat(mixedProfileBody).isEqualTo(wrongDobBody);
+
+		assertThat(profileRepository.count()).isEqualTo(profilesBefore);
+		assertThat(hospitalPatientLinkRepository.count()).isEqualTo(linksBefore);
+		assertThat(auditLogRepository.count()).isEqualTo(auditsBefore);
+
+		assertThat(output.getAll()).doesNotContain(
+			nameOne, nameTwo, "Meena Devi",
+			profileOne.getMvId(), noAadhaarProfile.getMvId(),
+			mobileOne, mobileTwo, "9333333344",
+			aadhaarOne, aadhaarTwo, "077711114444", "077711115555"
+		);
+	}
+
+	@Test
+	void sameHospitalReregistrationReturnsAlreadyRegisteredWithoutCreatingRowsOrLeaking(CapturedOutput output) throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-DUP-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-DUP-B");
+
+		String aadhaar = "088811112222";
+		String storedName = "Priya Nair";
+		String storedMobile = "9111111111";
+		String profileIdStr = createHospitalPatient(adminAJwt, hospitalAId, storedName, "1991-06-15", storedMobile, aadhaar);
+		UUID profileId = UUID.fromString(profileIdStr);
+		Profile profile = profileRepository.findById(profileId).orElseThrow();
+
+		// Hospital B links the patient first.
+		String deskNameB = "Priya Desk B";
+		MvcResult linkBResult = mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "9222222222",
+					  "aadhaar": "%s"
+					}
+					""".formatted(deskNameB, aadhaar)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		String hpIdB = objectMapper.readTree(linkBResult.getResponse().getContentAsString()).get("hospitalPatientId").asText();
+
+		long profilesBefore = profileRepository.count();
+		long linksBefore = hospitalPatientLinkRepository.count();
+		long auditsBefore = auditLogRepository.count();
+
+		// 1. Hospital B registers again by Aadhaar (different mobile & name) -> 200 Already registered with HP-ID and "Not linked yet".
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Priya Another Name",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "9333333333",
+					  "aadhaar": "%s"
+					}
+					""".formatted(aadhaar)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(nullValue()))
+			.andExpect(jsonPath("$.mvId").value(nullValue()))
+			.andExpect(jsonPath("$.fullName").value(nullValue()))
+			.andExpect(jsonPath("$.dob").value(nullValue()))
+			.andExpect(jsonPath("$.gender").value(nullValue()))
+			.andExpect(jsonPath("$.status").value("Not linked yet"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()))
+			.andExpect(jsonPath("$.deskName").value(deskNameB))
+			.andExpect(jsonPath("$.hospitalPatientId").value(hpIdB))
+			.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+			.andExpect(jsonPath("$.alreadyRegistered").value(true))
+			.andExpect(jsonPath("$.message").value("Already registered"));
+
+		// 2. Hospital B registers again by stored mobile + DOB + name (with same Aadhaar).
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(storedName, storedMobile, aadhaar)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.status").value("Not linked yet"))
+			.andExpect(jsonPath("$.deskName").value(deskNameB))
+			.andExpect(jsonPath("$.hospitalPatientId").value(hpIdB))
+			.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+			.andExpect(jsonPath("$.alreadyRegistered").value(true))
+			.andExpect(jsonPath("$.message").value("Already registered"));
+
+		// 3. Hospital A (first hospital, confirmed link) registers again by Aadhaar AND by mobile + DOB + name.
+		for (String[] input : new String[][]{
+			{"Priya Different", "9444444444"},
+			{storedName, storedMobile}
+		}) {
+			mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+					.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+					.contentType(MediaType.APPLICATION_JSON)
+					.content("""
+						{
+						  "fullName": "%s",
+						  "dob": "1991-06-15",
+						  "gender": "FEMALE",
+						  "contactMobile": "%s",
+						  "aadhaar": "%s"
+						}
+						""".formatted(input[0], input[1], aadhaar)))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(nullValue()))
+				.andExpect(jsonPath("$.mvId").value(nullValue()))
+				.andExpect(jsonPath("$.fullName").value(nullValue()))
+				.andExpect(jsonPath("$.dob").value(nullValue()))
+				.andExpect(jsonPath("$.gender").value(nullValue()))
+				.andExpect(jsonPath("$.status").value("Linked"))
+				.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()))
+				.andExpect(jsonPath("$.deskName").value(nullValue()))
+				.andExpect(jsonPath("$.hospitalPatientId").value(nullValue()))
+				.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+				.andExpect(jsonPath("$.alreadyRegistered").value(true))
+				.andExpect(jsonPath("$.message").value("Already registered"));
+		}
+
+		// 4. After Hospital B's link is confirmed, re-registering at Hospital B returns "Linked" with stored deskName and HP-ID, and still no MV-ID or stored profile fields.
+		HospitalPatientLink linkB = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(hospitalBId, profileId, HospitalPatientLinkStatus.ACTIVE)
+			.orElseThrow();
+		linkB.setConfirmedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(linkB);
+
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "1991-06-15",
+					  "gender": "FEMALE",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(storedName, storedMobile, aadhaar)))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.id").value(nullValue()))
+			.andExpect(jsonPath("$.mvId").value(nullValue()))
+			.andExpect(jsonPath("$.fullName").value(nullValue()))
+			.andExpect(jsonPath("$.dob").value(nullValue()))
+			.andExpect(jsonPath("$.gender").value(nullValue()))
+			.andExpect(jsonPath("$.status").value("Linked"))
+			.andExpect(jsonPath("$.aadhaarMasked").value(nullValue()))
+			.andExpect(jsonPath("$.deskName").value(deskNameB))
+			.andExpect(jsonPath("$.hospitalPatientId").value(hpIdB))
+			.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+			.andExpect(jsonPath("$.alreadyRegistered").value(true))
+			.andExpect(jsonPath("$.message").value("Already registered"));
+
+		assertThat(profileRepository.count()).isEqualTo(profilesBefore);
+		assertThat(hospitalPatientLinkRepository.count()).isEqualTo(linksBefore);
+		assertThat(auditLogRepository.count()).isEqualTo(auditsBefore);
+		assertThat(output.getAll()).doesNotContain(
+			storedName, deskNameB, "Priya Another Name", "Priya Different",
+			profile.getMvId(), storedMobile, "9222222222", "9333333333", "9444444444",
+			aadhaar, hpIdB
+		);
+	}
+
+	@Test
+	void unlinkedLinkAllowsRelinkWithFreshHpIdAndAlwaysNullConfirmedAtEvenAtCreatingHospital() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminAJwt = issueAccessToken(adminA);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-RELINK-A");
+
+		String aadhaar = "088822223333";
+		String profileIdStr = createHospitalPatient(adminAJwt, hospitalAId, "Sita Menon", "1989-03-10", "9111222333", aadhaar);
+		UUID profileId = UUID.fromString(profileIdStr);
+
+		HospitalPatientLink originalLink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(hospitalAId, profileId, HospitalPatientLinkStatus.ACTIVE)
+			.orElseThrow();
+		originalLink.setStatus(HospitalPatientLinkStatus.UNLINKED);
+		originalLink.setUnlinkedAt(Instant.now());
+		hospitalPatientLinkRepository.saveAndFlush(originalLink);
+
+		// Re-registering at the creating hospital after UNLINKED must create a new ACTIVE unconfirmed link with HP-ID.
+		MvcResult relinkResult = mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Sita Relinked",
+					  "dob": "1989-03-10",
+					  "gender": "FEMALE",
+					  "contactMobile": "9111222444",
+					  "aadhaar": "%s"
+					}
+					""".formatted(aadhaar)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.id").value(nullValue()))
+			.andExpect(jsonPath("$.mvId").value(nullValue()))
+			.andExpect(jsonPath("$.fullName").value(nullValue()))
+			.andExpect(jsonPath("$.status").value("Not linked yet"))
+			.andExpect(jsonPath("$.deskName").value("Sita Relinked"))
+			.andExpect(jsonPath("$.hospitalPatientId").value(matchesPattern("^HP-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$")))
+			.andExpect(jsonPath("$.linkStatus").value("ACTIVE"))
+			.andExpect(jsonPath("$.alreadyRegistered").value(false))
+			.andReturn();
+
+		String newHpId = objectMapper.readTree(relinkResult.getResponse().getContentAsString()).get("hospitalPatientId").asText();
+		HospitalPatientLink newActiveLink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(hospitalAId, profileId, HospitalPatientLinkStatus.ACTIVE)
+			.orElseThrow();
+		assertThat(newActiveLink.getId()).isNotEqualTo(originalLink.getId());
+		assertThat(newActiveLink.getConfirmedAt()).isNull();
+		assertThat(newActiveLink.getHospitalPatientId()).isEqualTo(newHpId);
+		assertThat(newActiveLink.getDeskName()).isEqualTo("Sita Relinked");
+		assertThat(hospitalPatientLinkRepository.findByProfile_Id(profileId)).hasSize(2);
+	}
+
+	@Test
+	void unconfirmedSecondHospitalLinkHidesVisitsFromPatientTimelineEndToEnd() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account doctorB = createAccount("9876543212");
+		Account owner = createAccount("9555555551");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String doctorBJwt = issueAccessToken(doctorB);
+		String ownerJwt = issueAccessToken(owner);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-VIS-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-VIS-B");
+		addStaff(adminBJwt, hospitalBId, doctorB.getMobile(), "Dr. B", HospitalRole.DOCTOR);
+
+		String aadhaar = "066655554444";
+		MvcResult created = mockMvc.perform(post("/api/hospitals/" + hospitalAId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminAJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Rohan Verma",
+					  "dob": "1992-05-05",
+					  "gender": "MALE",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(owner.getMobile(), aadhaar)))
+			.andExpect(status().isCreated())
+			.andReturn();
+		UUID profileId = UUID.fromString(objectMapper.readTree(created.getResponse().getContentAsString()).get("id").asText());
+		String mvId = objectMapper.readTree(created.getResponse().getContentAsString()).get("mvId").asText();
+
+		mockMvc.perform(post("/api/profiles/claim")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "mvId": "%s",
+					  "dob": "1992-05-05",
+					  "aadhaar": "%s"
+					}
+					""".formatted(mvId, aadhaar)))
+			.andExpect(status().isOk());
+
+		// Hospital B links the same person at the desk.
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "Rohan Desk B",
+					  "dob": "1992-05-05",
+					  "gender": "MALE",
+					  "contactMobile": "9666666666",
+					  "aadhaar": "%s"
+					}
+					""".formatted(aadhaar)))
+			.andExpect(status().isCreated())
+			.andExpect(jsonPath("$.status").value("Not linked yet"));
+
+		// Patient timeline is empty before any visit and before confirmation.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(0)))
+			.andExpect(jsonPath("$.totalElements").value(0));
+
+		// Hospital B doctor sees profileId in patient list (for Visits navigation) while MV-ID/stored name stay hidden.
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].profileId").value(profileId.toString()))
+			.andExpect(jsonPath("$.content[0].mvId").value(nullValue()))
+			.andExpect(jsonPath("$.content[0].fullName").value(nullValue()))
+			.andExpect(jsonPath("$.content[0].status").value("Not linked yet"));
+
+		// Hospital B doctor adds a visit on the unconfirmed link and can read it back on the hospital endpoint.
+		mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorBJwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "visitDate": "%s",
+					  "chiefComplaint": "Knee pain",
+					  "diagnosis": "Mild sprain"
+					}
+					""".formatted(LocalDate.now())))
+			.andExpect(status().isCreated());
+
+		mockMvc.perform(get("/api/hospitals/" + hospitalBId + "/patients/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + doctorBJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(1)))
+			.andExpect(jsonPath("$.content[0].chiefComplaint").value("Knee pain"));
+
+		// Patient timeline STILL shows nothing from Hospital B before HP-ID confirmation.
+		mockMvc.perform(get("/api/profiles/" + profileId + "/visits")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + ownerJwt))
+			.andExpect(status().isOk())
+			.andExpect(jsonPath("$.content", hasSize(0)))
+			.andExpect(jsonPath("$.totalElements").value(0));
+	}
+
+	@Test
+	void concurrentRegistrationsAtSameHospitalProduceExactlyOneActiveLink() throws Exception {
+		Account adminA = createAccount("9876543210");
+		Account adminB = createAccount("9876543211");
+		Account superAdmin = createAccount(SUPER_ADMIN_MOBILE);
+		String adminAJwt = issueAccessToken(adminA);
+		String adminBJwt = issueAccessToken(adminB);
+		String superAdminJwt = issueAccessToken(superAdmin);
+
+		UUID hospitalAId = registerAndApproveHospital(adminAJwt, superAdminJwt, "Hospital A", "REG-CONC-A");
+		UUID hospitalBId = registerAndApproveHospital(adminBJwt, superAdminJwt, "Hospital B", "REG-CONC-B");
+
+		String aadhaar = "055544443333";
+		String profileIdStr = createHospitalPatient(adminAJwt, hospitalAId, "Ananya Concurrent", "1993-07-21", "9123456789", aadhaar);
+		UUID profileId = UUID.fromString(profileIdStr);
+
+		String payload = """
+			{
+			  "fullName": "Ananya B",
+			  "dob": "1993-07-21",
+			  "gender": "FEMALE",
+			  "contactMobile": "9234567890",
+			  "aadhaar": "%s"
+			}
+			""".formatted(aadhaar);
+
+		CountDownLatch readyLatch = new CountDownLatch(2);
+		CountDownLatch startLatch = new CountDownLatch(1);
+		ExecutorService executor = Executors.newFixedThreadPool(2);
+		try {
+			Callable<MvcResult> registerTask = () -> {
+				readyLatch.countDown();
+				startLatch.await(5, TimeUnit.SECONDS);
+				return mockMvc.perform(post("/api/hospitals/" + hospitalBId + "/patients")
+						.header(HttpHeaders.AUTHORIZATION, "Bearer " + adminBJwt)
+						.contentType(MediaType.APPLICATION_JSON)
+						.content(payload))
+					.andReturn();
+			};
+
+			Future<MvcResult> futureOne = executor.submit(registerTask);
+			Future<MvcResult> futureTwo = executor.submit(registerTask);
+			assertThat(readyLatch.await(5, TimeUnit.SECONDS)).isTrue();
+			startLatch.countDown();
+
+			MvcResult resultOne = futureOne.get(15, TimeUnit.SECONDS);
+			MvcResult resultTwo = futureTwo.get(15, TimeUnit.SECONDS);
+
+			assertThat(profileRepository.count()).isEqualTo(1L);
+			List<HospitalPatientLink> hospitalBActiveLinks = hospitalPatientLinkRepository
+				.findByHospital_IdAndStatus(hospitalBId, HospitalPatientLinkStatus.ACTIVE);
+			assertThat(hospitalBActiveLinks).hasSize(1);
+			HospitalPatientLink winnerLink = hospitalBActiveLinks.get(0);
+			assertThat(winnerLink.getProfile().getId()).isEqualTo(profileId);
+			assertThat(winnerLink.getConfirmedAt()).isNull();
+			assertThat(winnerLink.getHospitalPatientId()).matches("^HP-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{8}$");
+
+			for (MvcResult res : new MvcResult[]{resultOne, resultTwo}) {
+				int status = res.getResponse().getStatus();
+				assertThat(status).isIn(200, 201);
+				JsonNode body = objectMapper.readTree(res.getResponse().getContentAsString());
+				assertThat(body.get("id").isNull()).isTrue();
+				assertThat(body.get("mvId").isNull()).isTrue();
+				assertThat(body.get("fullName").isNull()).isTrue();
+				assertThat(body.get("status").asText()).isEqualTo("Not linked yet");
+				assertThat(body.get("deskName").asText()).isEqualTo("Ananya B");
+				assertThat(body.get("hospitalPatientId").asText()).isEqualTo(winnerLink.getHospitalPatientId());
+				assertThat(body.get("linkStatus").asText()).isEqualTo("ACTIVE");
+				if (status == 201) {
+					assertThat(body.get("alreadyRegistered").asBoolean()).isFalse();
+					assertThat(body.get("message").isNull()).isTrue();
+				} else {
+					assertThat(body.get("alreadyRegistered").asBoolean()).isTrue();
+					assertThat(body.get("message").asText()).isEqualTo("Already registered");
+				}
+			}
+		} finally {
+			executor.shutdownNow();
+		}
+	}
+
+	private String performRejectedRegistration(
+		String jwt,
+		UUID hospitalId,
+		String fullName,
+		String dob,
+		String gender,
+		String mobile,
+		String aadhaar
+	) throws Exception {
+		MvcResult result = mockMvc.perform(post("/api/hospitals/" + hospitalId + "/patients")
+				.header(HttpHeaders.AUTHORIZATION, "Bearer " + jwt)
+				.contentType(MediaType.APPLICATION_JSON)
+				.content("""
+					{
+					  "fullName": "%s",
+					  "dob": "%s",
+					  "gender": "%s",
+					  "contactMobile": "%s",
+					  "aadhaar": "%s"
+					}
+					""".formatted(fullName, dob, gender, mobile, aadhaar)))
+			.andExpect(status().isConflict())
+			.andExpect(jsonPath("$.error").value("Details don't match, please check"))
+			.andReturn();
+		return result.getResponse().getContentAsString();
 	}
 
 	private void assertUnconfirmedItemHasNoStoredData(

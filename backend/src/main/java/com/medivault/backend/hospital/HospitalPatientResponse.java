@@ -1,13 +1,13 @@
 package com.medivault.backend.hospital;
 
 import com.medivault.backend.profile.Gender;
-import com.medivault.backend.profile.ProfileStatus;
 
 import java.time.LocalDate;
 import java.util.UUID;
 
 /**
- * Response DTO returned when hospital staff create an unclaimed patient profile.
+ * Response DTO returned when hospital staff register a patient, link an existing profile,
+ * or encounter an already-registered link at the same hospital.
  */
 public record HospitalPatientResponse(
 	UUID id,
@@ -15,13 +15,18 @@ public record HospitalPatientResponse(
 	String fullName,
 	LocalDate dob,
 	Gender gender,
-	ProfileStatus status,
-	String aadhaarMasked
+	String status,
+	String aadhaarMasked,
+	String deskName,
+	String hospitalPatientId,
+	String linkStatus,
+	boolean alreadyRegistered,
+	String message
 ) {
 
 	@Override
 	public String toString() {
-		return "HospitalPatientResponse[id=" + id + ", mvId=" + mvId + "]";
+		return "HospitalPatientResponse[redacted]";
 	}
 
 }

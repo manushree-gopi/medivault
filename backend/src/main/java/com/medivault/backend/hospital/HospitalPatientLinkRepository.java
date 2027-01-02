@@ -52,4 +52,6 @@ public interface HospitalPatientLinkRepository extends JpaRepository<HospitalPat
 
 	List<HospitalPatientLink> findByProfile_Id(UUID profileId);
 
+	boolean existsByHospitalPatientId(String hospitalPatientId);
+
 }
