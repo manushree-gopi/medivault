@@ -8,6 +8,7 @@ import com.medivault.backend.profile.Profile;
 import com.medivault.backend.profile.ProfileRepository;
 import com.medivault.backend.profile.ProfileService;
 import com.medivault.backend.profile.ProfileStatus;
+import com.medivault.backend.security.AttemptLockoutService;
 import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
@@ -68,6 +69,7 @@ public class HospitalPatientService {
 	private final HospitalPatientIdGenerator hospitalPatientIdGenerator;
 	private final AadhaarHmacService aadhaarHmacService;
 	private final AuditService auditService;
+	private final AttemptLockoutService attemptLockoutService;
 	private final TransactionTemplate transactionTemplate;
 
 	public HospitalPatientService(
@@ -79,6 +81,7 @@ public class HospitalPatientService {
 		HospitalPatientIdGenerator hospitalPatientIdGenerator,
 		AadhaarHmacService aadhaarHmacService,
 		AuditService auditService,
+		AttemptLockoutService attemptLockoutService,
 		TransactionTemplate transactionTemplate
 	) {
 		this.accountRepository = accountRepository;
@@ -89,6 +92,7 @@ public class HospitalPatientService {
 		this.hospitalPatientIdGenerator = hospitalPatientIdGenerator;
 		this.aadhaarHmacService = aadhaarHmacService;
 		this.auditService = auditService;
+		this.attemptLockoutService = attemptLockoutService;
 		this.transactionTemplate = transactionTemplate;
 	}
 
@@ -122,6 +126,51 @@ public class HospitalPatientService {
 				}
 				if (isConstraintViolation(ex, ACTIVE_LINK_UNIQUE_INDEX)
 					|| isConstraintViolation(ex, AADHAAR_UNIQUE_CONSTRAINT)) {
+					raceCollisions++;
+					if (raceCollisions < MAX_RACE_RETRIES) {
+						continue;
+					}
+					throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+				}
+				throw ex;
+			}
+		}
+	}
+
+	/**
+	 * Links an existing profile without Aadhaar to the hospital by normalized MV-ID, DOB, and gender,
+	 * enforcing per-hospital MV-ID attempt lockouts and returning link-only details.
+	 */
+	public HospitalPatientResponse linkPatientByMvId(
+		UUID accountId,
+		UUID hospitalId,
+		LinkHospitalPatientByMvIdRequest request
+	) {
+		int idCollisions = 0;
+		int raceCollisions = 0;
+		while (true) {
+			try {
+				return transactionTemplate.execute(
+					status -> linkPatientByMvIdInTransaction(accountId, hospitalId, request)
+				);
+			} catch (FailedLinkMatchException ex) {
+				attemptLockoutService.recordFailure(
+					AttemptLockoutService.SCOPE_HOSPITAL_LINK_BY_MV_ID,
+					ex.subjectKey()
+				);
+				throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+			} catch (DataIntegrityViolationException ex) {
+				if (isConstraintViolation(ex, HP_ID_UNIQUE_CONSTRAINT)) {
+					idCollisions++;
+					if (idCollisions < MAX_ID_COLLISION_RETRIES) {
+						continue;
+					}
+					throw new ResponseStatusException(
+						HttpStatus.INTERNAL_SERVER_ERROR,
+						HospitalPatientIdGenerator.GENERATION_FAILED_MESSAGE
+					);
+				}
+				if (isConstraintViolation(ex, ACTIVE_LINK_UNIQUE_INDEX)) {
 					raceCollisions++;
 					if (raceCollisions < MAX_RACE_RETRIES) {
 						continue;
@@ -281,6 +330,70 @@ public class HospitalPatientService {
 		return toLinkOnlyResponse(savedLink, false);
 	}
 
+	private HospitalPatientResponse linkPatientByMvIdInTransaction(
+		UUID accountId,
+		UUID hospitalId,
+		LinkHospitalPatientByMvIdRequest request
+	) {
+		AuthorizedCaller caller = requireAuthorizedStaff(accountId, hospitalId, CREATE_ALLOWED_ROLES);
+
+		String normalizedMvId = request.mvId().trim().toUpperCase(Locale.ROOT);
+		String subjectKey = attemptLockoutService.buildSubjectKey(
+			AttemptLockoutService.SCOPE_HOSPITAL_LINK_BY_MV_ID,
+			hospitalId.toString(),
+			normalizedMvId
+		);
+		if (attemptLockoutService.isLocked(AttemptLockoutService.SCOPE_HOSPITAL_LINK_BY_MV_ID, subjectKey)) {
+			throw new ResponseStatusException(HttpStatus.CONFLICT, DETAILS_MISMATCH_MESSAGE);
+		}
+
+		Profile matchedProfile = profileRepository.findByMvId(normalizedMvId).orElse(null);
+		if (!matchesNoAadhaarIdentity(matchedProfile, request)) {
+			throw new FailedLinkMatchException(subjectKey);
+		}
+
+		Hospital hospital = caller.staff().getHospital();
+		Optional<HospitalPatientLink> existingActiveLink = hospitalPatientLinkRepository
+			.findByHospitalIdAndProfileIdAndStatusWithProfile(
+				hospital.getId(),
+				matchedProfile.getId(),
+				HospitalPatientLinkStatus.ACTIVE
+			);
+		if (existingActiveLink.isPresent()) {
+			attemptLockoutService.recordSuccess(AttemptLockoutService.SCOPE_HOSPITAL_LINK_BY_MV_ID, subjectKey);
+			return toLinkOnlyResponse(existingActiveLink.get(), true);
+		}
+
+		HospitalPatientLink link = new HospitalPatientLink();
+		link.setHospital(hospital);
+		link.setProfile(matchedProfile);
+		link.setStatus(HospitalPatientLinkStatus.ACTIVE);
+		link.setLinkedByStaff(caller.staff());
+		link.setLinkedAt(Instant.now());
+		link.setConfirmedAt(null);
+		link.setDeskName(request.deskName().trim());
+		link.setHospitalPatientId(hospitalPatientIdGenerator.generateUnique());
+		HospitalPatientLink savedLink = hospitalPatientLinkRepository.saveAndFlush(link);
+
+		auditService.log(
+			caller.account(),
+			hospital.getId(),
+			matchedProfile.getId(),
+			AuditService.HOSPITAL_PATIENT_LINKED
+		);
+		attemptLockoutService.recordSuccess(AttemptLockoutService.SCOPE_HOSPITAL_LINK_BY_MV_ID, subjectKey);
+
+		return toLinkOnlyResponse(savedLink, false);
+	}
+
+	private static boolean matchesNoAadhaarIdentity(Profile profile, LinkHospitalPatientByMvIdRequest request) {
+		return profile != null
+			&& profile.getAadhaarHash() == null
+			&& profile.getAadhaarLast4() == null
+			&& profile.getDob().equals(request.dob())
+			&& profile.getGender() == request.gender();
+	}
+
 	private HospitalPatientResponse toCreatedProfileResponse(Profile profile, HospitalPatientLink link) {
 		return new HospitalPatientResponse(
 			profile.getId(),
@@ -388,6 +501,21 @@ public class HospitalPatientService {
 	}
 
 	private record AuthorizedCaller(Account account, HospitalStaff staff) {
+	}
+
+	private static final class FailedLinkMatchException extends RuntimeException {
+
+		private final String subjectKey;
+
+		private FailedLinkMatchException(String subjectKey) {
+			super("Link match failed");
+			this.subjectKey = subjectKey;
+		}
+
+		private String subjectKey() {
+			return subjectKey;
+		}
+
 	}
 
 }
