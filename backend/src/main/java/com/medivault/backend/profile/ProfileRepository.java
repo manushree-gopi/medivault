@@ -38,6 +38,20 @@ public interface ProfileRepository extends JpaRepository<Profile, UUID> {
 		@Param("fullName") String fullName
 	);
 
+	@Query("""
+		select (count(p) > 0) from Profile p
+		where p.contactMobile = :contactMobile
+		  and p.dob = :dob
+		  and lower(trim(p.fullName)) = lower(:fullName)
+		  and p.id <> :excludedProfileId
+		""")
+	boolean existsOtherByContactMobileAndDobAndFullNameIgnoreCase(
+		@Param("contactMobile") String contactMobile,
+		@Param("dob") LocalDate dob,
+		@Param("fullName") String fullName,
+		@Param("excludedProfileId") UUID excludedProfileId
+	);
+
 	@Lock(LockModeType.PESSIMISTIC_WRITE)
 	@Query("select p from Profile p where p.mvId = :mvId")
 	Optional<Profile> findByMvIdForUpdate(@Param("mvId") String mvId);
