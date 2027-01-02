@@ -47,6 +47,24 @@ public class HospitalPatientController {
 	}
 
 	/**
+	 * Links an existing profile without Aadhaar to the hospital by MV-ID, DOB, and gender.
+	 */
+	@PostMapping("/link")
+	public ResponseEntity<HospitalPatientResponse> linkPatientByMvId(
+		@AuthenticationPrincipal Jwt jwt,
+		@PathVariable UUID hospitalId,
+		@Valid @RequestBody LinkHospitalPatientByMvIdRequest request
+	) {
+		HospitalPatientResponse response = hospitalPatientService.linkPatientByMvId(
+			HospitalController.parseAccountId(jwt),
+			hospitalId,
+			request
+		);
+		HttpStatus status = response.alreadyRegistered() ? HttpStatus.OK : HttpStatus.CREATED;
+		return ResponseEntity.status(status).body(response);
+	}
+
+	/**
 	 * Lists patients actively linked to the hospital with bounded pagination.
 	 */
 	@GetMapping

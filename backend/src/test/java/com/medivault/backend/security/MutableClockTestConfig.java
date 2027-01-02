@@ -16,15 +16,15 @@ import java.util.concurrent.atomic.AtomicReference;
  * Opt-in test configuration providing a mutable UTC Clock bean solely to test classes that @Import it.
  */
 @TestConfiguration
-class MutableClockTestConfig {
+public class MutableClockTestConfig {
 
 	@Bean
 	@Primary
-	MutableClock testClock() {
+	public MutableClock testClock() {
 		return new MutableClock(Instant.parse("2027-01-01T10:00:00Z"), ZoneOffset.UTC);
 	}
 
-	static final class MutableClock extends Clock {
+	public static final class MutableClock extends Clock {
 
 		private final AtomicReference<Instant> currentInstant;
 		private final ZoneId zone;
@@ -49,11 +49,11 @@ class MutableClockTestConfig {
 			return currentInstant.get();
 		}
 
-		void setInstant(Instant instant) {
+		public void setInstant(Instant instant) {
 			currentInstant.set(Objects.requireNonNull(instant));
 		}
 
-		void advance(Duration duration) {
+		public void advance(Duration duration) {
 			currentInstant.updateAndGet(now -> now.plus(Objects.requireNonNull(duration)));
 		}
 
